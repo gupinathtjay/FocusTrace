@@ -1,0 +1,264 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { AddressInfo } from 'net';
+import { io as ioClient } from 'socket.io-client';
+import { createFocusTraceApp } from '../server';
+import { prisma } from '../server/db';
+
+import { seedSampleDataForUser } from '../server/services/demoSeed';
+
+let baseUrl = '';
+let closeApp: (() => Promise<void>) | null = null;
+let scholarUserId = '';
+
+async function jsonFetch<T = any>(path: string, opts: RequestInit = {}): Promise<{ status: number; data: T }> {
+  const res = await fetch(`${baseUrl}${path}`, {
+    ...opts,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(opts.headers || {}),
+    },
+  });
+  const data = (await res.json().catch(() => ({}))) as T;
+  return { status: res.status, data };
+}
+
+test('FocusTrace End-to-End Integration & Acceptance Suite', async (t) => {
+  const { httpServer, close } = await createFocusTraceApp({ skipVite: true });
+  closeApp = close;
+  await new Promise<void>((resolve) => {
+    httpServer.listen(0, '127.0.0.1', () => {
+      const addr = httpServer.address() as AddressInfo;
+      baseUrl = `http://127.0.0.1:${addr.port}`;
+      resolve();
+    });
+  });
+
+  t.after(async () => {
+    if (scholarUserId) {
+      await prisma.task.deleteMany({ where: { userId: scholarUserId } });
+      await prisma.activityLog.deleteMany({ where: { userId: scholarUserId } });
+      await prisma.websiteVisit.deleteMany({ where: { userId: scholarUserId } });
+      await prisma.userInterventionSettings.updateMany({
+        where: { userId: scholarUserId },
+        data: { strictnessLevel: 2 },
+      });
+      await seedSampleDataForUser(scholarUserId);
+    }
+    if (closeApp) {
+      await closeApp();
+    }
+    await prisma.$disconnect();
+  });
+
+  // Authenticate Scholar (User A), Secondary (User B), and Admin
+  const authA = await jsonFetch<{ token: string; user: { id: string; role: string } }>('/api/auth/preview-session', {
+    method: 'POST',
+    body: JSON.stringify({ mode: 'scholar', seedSample: false }),
+  });
+  assert.equal(authA.status, 200);
+  const tokenA = authA.data.token;
+  const userAId = authA.data.user.id;
+  scholarUserId = userAId;
+
+  // Clean existing test tasks for deterministic runs
+  await prisma.task.deleteMany({ where: { userId: userAId } });
+  await prisma.activityLog.deleteMany({ where: { userId: userAId } });
+
+  const authB = await jsonFetch<{ token: string; user: { id: string } }>('/api/auth/preview-session', {
+    method: 'POST',
+    body: JSON.stringify({ mode: 'secondary', seedSample: false }),
+  });
+  const tokenB = authB.data.token;
+
+  const authAdmin = await jsonFetch<{ token: string; user: { role: string } }>('/api/auth/preview-session', {
+    method: 'POST',
+    body: JSON.stringify({ mode: 'admin', seedSample: false }),
+  });
+  assert.equal(authAdmin.data.user.role, 'ADMIN');
+
+  // RBAC & Isolation Tests
+  await t.test('RBAC blocks non-admin from /api/admin/overview and isolates user tasks', async () => {
+    const adminForbidden = await jsonFetch('/api/admin/overview', {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    assert.equal(adminForbidden.status, 403);
+
+    const adminAllowed = await jsonFetch('/api/admin/overview', {
+      headers: { Authorization: `Bearer ${authAdmin.data.token}` },
+    });
+    assert.equal(adminAllowed.status, 200);
+
+    const created = await jsonFetch<{ task: { id: string } }>('/api/tasks', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({ title: 'Private Task A', estimatedMinutes: 30 }),
+    });
+    assert.equal(created.status, 201);
+
+    const crossDelete = await jsonFetch(`/api/tasks/${created.data.task.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${tokenB}` },
+    });
+    assert.equal(crossDelete.status, 404);
+
+    // Clean up
+    await jsonFetch(`/api/tasks/${created.data.task.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+  });
+
+  // Acceptance Tests 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+  await t.test('Tests 1-10: Task verification, A*, AO*, contextual quotes, Socket.IO sync & completion stop', async () => {
+    const createdIds: string[] = [];
+    const nowPlus90 = new Date(Date.now() + 90 * 60000).toISOString();
+
+    const specs = [
+      { title: 'COA Assignment (Urgent)', category: 'assignment', priority: 'HIGH', taskNature: 'MANDATORY', estimatedMinutes: 60, deadline: nowPlus90 },
+      { title: 'Database Normalization', category: 'study', priority: 'MEDIUM', taskNature: 'MANDATORY', estimatedMinutes: 45 },
+      { title: 'Python Graph Code', category: 'programming', priority: 'HIGH', taskNature: 'MANDATORY', estimatedMinutes: 50 },
+      { title: 'Completed Reading 1', category: 'study', priority: 'LOW', taskNature: 'MANDATORY', estimatedMinutes: 20 },
+      { title: 'Completed Reading 2', category: 'daily', priority: 'LOW', taskNature: 'MANDATORY', estimatedMinutes: 20 },
+    ];
+
+    for (const s of specs) {
+      const r = await jsonFetch<{ task: { id: string } }>('/api/tasks', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tokenA}` },
+        body: JSON.stringify(s),
+      });
+      assert.equal(r.status, 201);
+      createdIds.push(r.data.task.id);
+    }
+
+    // Complete 2 of 5
+    for (const id of createdIds.slice(3)) {
+      await jsonFetch(`/api/tasks/${id}`, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${tokenA}` },
+        body: JSON.stringify({ status: 'COMPLETED' }),
+      });
+    }
+
+    // Test 6 setup: Connect Socket.IO client before triggering events
+    const socket = ioClient(baseUrl, {
+      path: '/socket.io',
+      auth: { token: tokenA },
+      transports: ['websocket'],
+    });
+    await new Promise<void>((resolve, reject) => {
+      socket.on('connect', () => resolve());
+      socket.on('connect_error', (err) => reject(err));
+    });
+
+    const receivedEvents: string[] = [];
+    socket.on('task:completed', () => receivedEvents.push('task:completed'));
+    socket.on('intervention:triggered', () => receivedEvents.push('intervention:triggered'));
+
+    // Test 1 & Test 4: Open Facebook in morning (hour=9) -> 3 pending tasks + morning quote
+    const int1 = await jsonFetch<any>('/api/interventions/attempt', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({ appName: 'Facebook', overrideHour24: 9, forceDistinctAttempt: true }),
+    });
+    assert.equal(int1.status, 200);
+    assert.equal(int1.data.intervene, true);
+    assert.equal(int1.data.metrics.pendingTasks, 3);
+    assert.equal(int1.data.timeframe, 'morning');
+    assert.ok(int1.data.quote?.id);
+
+    // Test 2 & Test 10: Open Instagram -> different quote (no consecutive repeat)
+    const int2 = await jsonFetch<any>('/api/interventions/attempt', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({ appName: 'Instagram', overrideHour24: 14, forceDistinctAttempt: true }),
+    });
+    assert.equal(int2.data.intervene, true);
+    assert.notEqual(int2.data.quote.id, int1.data.quote.id);
+
+    // Test 3 & Test 5: Open YouTube at night (hour=22) -> deadline-sensitive task prioritized + night timeframe
+    const int3 = await jsonFetch<any>('/api/interventions/attempt', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({ appName: 'YouTube', overrideHour24: 22, forceDistinctAttempt: true }),
+    });
+    assert.equal(int3.data.intervene, true);
+    assert.equal(int3.data.timeframe, 'night');
+    assert.ok(int3.data.astar.recommendedTaskId);
+
+    // Test 8: Strict mode -> AO* selects blocking E
+    await jsonFetch('/api/settings', {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({ strictnessLevel: 4 }),
+    });
+    const aostarStrict = await jsonFetch<any>('/api/aostar/plan', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({ strictnessLevel: 4, overrideHour24: 14 }),
+    });
+    assert.ok(aostarStrict.data.result.selectedActions.includes('E'));
+
+    // Test 9: Overload capacity -> A* generates feasible revised schedule
+    const overload = await jsonFetch<any>('/api/astar/optimize', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({ currentTimeMin: 22 * 60, sleepStartMin: 23 * 60 }), // only 60m left vs 155m work
+    });
+    assert.equal(overload.data.result.feasible, false);
+    assert.ok(overload.data.result.alternativeSchedule);
+
+    // Test 6 & Test 7: Complete remaining 3 mandatory tasks -> Socket receives event, Facebook no longer warns
+    for (const id of createdIds.slice(0, 3)) {
+      await jsonFetch(`/api/tasks/${id}`, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${tokenA}` },
+        body: JSON.stringify({ status: 'COMPLETED' }),
+      });
+    }
+    await new Promise((r) => setTimeout(r, 150));
+    assert.ok(receivedEvents.includes('task:completed'));
+    assert.ok(receivedEvents.includes('intervention:triggered'));
+
+    const afterDone = await jsonFetch<any>('/api/interventions/attempt', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({ appName: 'Facebook', forceDistinctAttempt: true }),
+    });
+    assert.equal(afterDone.data.intervene, false);
+    assert.equal(afterDone.data.reason, 'ALL_MANDATORY_TASKS_COMPLETED');
+
+    socket.disconnect();
+  });
+
+  await t.test('Test G: Activity ingestion deduplication prevents double counting', async () => {
+    const key = `dedup-test-${Date.now()}`;
+    const first = await jsonFetch<any>('/api/activity', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({
+        sourceType: 'APPLICATION',
+        appOrDomain: 'VS Code',
+        categorySlug: 'productive',
+        durationSec: 600,
+        dedupKey: key,
+      }),
+    });
+    assert.equal(first.status, 201);
+
+    const dup = await jsonFetch<any>('/api/activity', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({
+        sourceType: 'APPLICATION',
+        appOrDomain: 'VS Code',
+        categorySlug: 'productive',
+        durationSec: 600,
+        dedupKey: key,
+      }),
+    });
+    assert.equal(dup.status, 200);
+    assert.equal(dup.data.deduplicated, true);
+  });
+});

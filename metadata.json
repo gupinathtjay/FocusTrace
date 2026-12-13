@@ -1,0 +1,6 @@
+{
+  "name": "FocusTrace",
+  "description": "Cross-device digital activity monitoring, task management, and AI productivity intervention platform powered by A* Search, AO* Search, and real-time synchronization.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

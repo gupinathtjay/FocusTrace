@@ -1,0 +1,927 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id            String    @id @default(cuid())
+  firebaseUid   String    @unique
+  email         String    @unique
+  role          String    @default("USER") // USER | ADMIN
+  status        String    @default("ACTIVE") // ACTIVE | SUSPENDED
+  isDemoAccount Boolean   @default(false)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  lastLoginAt   DateTime?
+
+  profile              UserProfile?
+  settings             UserSettings?
+  interventionSettings UserInterventionSettings?
+  devices              Device[]
+  deviceSessions       DeviceSession[]
+  activityLogs         ActivityLog[]
+  applications         Application[]
+  websiteVisits        WebsiteVisit[]
+  dailyRoutines        DailyRoutine[]
+  sleepRecords         SleepRecord[]
+  alarmRecords         AlarmRecord[]
+  tasks                Task[]
+  taskProgresses       TaskProgress[]
+  dailyTaskSnapshots   DailyTaskSnapshot[]
+  studySessions        StudySession[]
+  focusSessions        FocusSession[]
+  disciplineScores     DisciplineScore[]
+  productivityReports  ProductivityReport[]
+  dailySchedules       DailySchedule[]
+  optimizedSchedules   OptimizedSchedule[]
+  astarResults         AStarPlanningResult[]
+  aostarResults        AOStarResult[]
+  aostarPlanResults    AOStarPlanningResult[]
+  notifications        Notification[]
+  quoteDisplayHistory  QuoteDisplayHistory[]
+  interventionEvents   InterventionEvent[]
+  interventionResults  InterventionResult[]
+  interventionOutcomes InterventionOutcome[]
+  interventionMetrics  InterventionMetric[]
+  quotationPerformances QuotationPerformance[]
+  strategyPerformances StrategyPerformance[]
+  focusSessionOutcomes FocusSessionOutcome[]
+  dailyIntSummaries    DailyInterventionSummary[]
+  weeklyIntSummaries   WeeklyInterventionSummary[]
+  monthlyIntSummaries  MonthlyInterventionSummary[]
+  personalizedInsights PersonalizedInsight[]
+  algorithmFeedbacks   AlgorithmFeedbackRecord[]
+  syncEvents           SyncEvent[]
+  adminAuditLogs       AdminAuditLog[]          @relation("AdminActor")
+  targetAuditLogs      AdminAuditLog[]          @relation("AuditTarget")
+}
+
+model UserProfile {
+  id              String   @id @default(cuid())
+  userId          String   @unique
+  displayName     String
+  photoUrl        String?
+  bio             String?
+  careerGoal      String   @default("Software Engineering Excellence")
+  dailyStudyGoalM Int      @default(180)
+  dailyWorkGoalM  Int      @default(240)
+  socialLimitM    Int      @default(30)
+  targetSleepH    Float    @default(8.0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model UserSettings {
+  id                   String   @id @default(cuid())
+  userId               String   @unique
+  timezone             String   @default("Asia/Dhaka")
+  language             String   @default("en") // en | bn
+  monitoringPaused     Boolean  @default(false)
+  consentGranted       Boolean  @default(true)
+  theme                String   @default("dark")
+  activeDashboardTab   String   @default("dashboard")
+  selectedTaskId       String?
+  sleepWindowStart     String   @default("23:30")
+  wakeWindowTarget     String   @default("07:00")
+  notifyOnReminder            Boolean  @default(true)
+  notifyOnIntervention        Boolean  @default(true)
+  observationWindowMin        Int      @default(30)
+  deleteAnalyticsWithActivity Boolean  @default(true)
+  createdAt                   DateTime @default(now())
+  updatedAt                   DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model UserInterventionSettings {
+  id                       String   @id @default(cuid())
+  userId                   String   @unique
+  strictnessLevel          Int      @default(2) // 1=Gentle, 2=Moderate, 3=Strict, 4=Deep Focus
+  enabled                  Boolean  @default(true)
+  interveneOnMandatoryOnly Boolean  @default(true)
+  snoozeDurationMin        Int      @default(10)
+  blockDurationMin         Int      @default(25)
+  allowEmergencyOverride   Boolean  @default(true)
+  debounceWindowSec        Int      @default(15)
+  distractingApps          String   @default("[\"Facebook\",\"Instagram\",\"YouTube\",\"TikTok\"]") // JSON array
+  distractingWebsites      String   @default("[\"facebook.com\",\"instagram.com\",\"youtube.com\",\"tiktok.com\"]")
+  preferredQuoteLang       String   @default("en") // en | bn
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Device {
+  id                String   @id @default(cuid())
+  userId            String
+  name              String
+  deviceType        String   // WEB | WINDOWS | ANDROID | CHROMIUM_EXTENSION
+  os                String
+  browserOrVersion  String?
+  status            String   @default("CONNECTED") // CONNECTED | DISCONNECTED
+  monitoringEnabled Boolean  @default(true)
+  permissionsJson   String   @default("{}")
+  lastSyncAt        DateTime @default(now())
+  lastActivityText  String?
+  registeredAt      DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  user               User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sessions           DeviceSession[]
+  activityLogs       ActivityLog[]
+  websiteVisits      WebsiteVisit[]
+  interventionEvents InterventionEvent[]
+
+  @@index([userId, status])
+}
+
+model DeviceSession {
+  id         String    @id @default(cuid())
+  userId     String
+  deviceId   String
+  socketId   String?
+  ipAddress  String?
+  userAgent  String?
+  active     Boolean   @default(true)
+  startedAt  DateTime  @default(now())
+  endedAt    DateTime?
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([userId, active])
+  @@index([deviceId])
+}
+
+model ApplicationCategory {
+  id          String        @id @default(cuid())
+  slug        String        @unique // productive | entertainment | communication | utility
+  name        String
+  description String?
+  applications Application[]
+}
+
+model Application {
+  id           String   @id @default(cuid())
+  userId       String
+  name         String
+  executable   String?
+  categoryId   String
+  categorySlug String   @default("utility") // productive | entertainment | communication | utility
+  isDistracting Boolean @default(false)
+  dailyLimitMin Int?
+  totalMinutes Int      @default(0)
+  launchCount  Int      @default(0)
+  lastUsedAt   DateTime?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user     User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category ApplicationCategory @relation(fields: [categoryId], references: [id])
+
+  @@unique([userId, name])
+  @@index([userId, categorySlug])
+}
+
+model WebsiteCategory {
+  id          String         @id @default(cuid())
+  slug        String         @unique // productive | entertainment | communication | utility
+  name        String
+  description String?
+  visits      WebsiteVisit[]
+}
+
+model WebsiteVisit {
+  id           String   @id @default(cuid())
+  userId       String
+  deviceId     String?
+  domain       String
+  title        String?
+  categoryId   String
+  categorySlug String   @default("utility")
+  durationSec  Int      @default(0)
+  visitCount   Int      @default(1)
+  isDistracting Boolean @default(false)
+  visitedAt    DateTime @default(now())
+  dateKey      String   // YYYY-MM-DD
+  dedupKey     String?  @unique
+
+  user     User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  device   Device?         @relation(fields: [deviceId], references: [id], onDelete: SetNull)
+  category WebsiteCategory @relation(fields: [categoryId], references: [id])
+
+  @@index([userId, dateKey])
+  @@index([userId, domain])
+}
+
+model ActivityLog {
+  id           String   @id @default(cuid())
+  userId       String
+  deviceId     String?
+  sourceType   String   // APPLICATION | WEBSITE | FOCUS_SESSION | ROUTINE
+  appOrDomain  String
+  categorySlug String   @default("utility") // productive | entertainment | communication | utility
+  durationSec  Int
+  launchCount  Int      @default(1)
+  sourceOrigin String   @default("WEB") // WINDOWS_AGENT | ANDROID_APP | EXTENSION | WEB | DEMO
+  startedAt    DateTime
+  endedAt      DateTime
+  dateKey      String   // YYYY-MM-DD
+  dedupKey     String?  @unique
+  createdAt    DateTime @default(now())
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  device Device? @relation(fields: [deviceId], references: [id], onDelete: SetNull)
+
+  @@index([userId, dateKey])
+  @@index([userId, categorySlug])
+}
+
+model DailyRoutine {
+  id                      String   @id @default(cuid())
+  userId                  String
+  dateKey                 String   // YYYY-MM-DD
+  scheduledAlarmTime      String?  // HH:mm
+  actualWakeTime          String?  // HH:mm
+  snoozeCount             Int      @default(0)
+  firstPhoneUsageDelayMin Int?
+  sleepDurationMin        Int?
+  dataOrigin              String   @default("MANUAL") // AUTO_ANDROID | MANUAL
+  notes                   String?
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, dateKey])
+  @@index([userId, dateKey])
+}
+
+model SleepRecord {
+  id          String   @id @default(cuid())
+  userId      String
+  dateKey     String
+  bedTime     DateTime
+  wakeTime    DateTime
+  durationMin Int
+  qualityNote String?
+  dataOrigin  String   @default("MANUAL")
+  createdAt   DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, dateKey])
+}
+
+model AlarmRecord {
+  id             String   @id @default(cuid())
+  userId         String
+  dateKey        String
+  scheduledTime  String   // HH:mm
+  dismissedTime  String?  // HH:mm
+  snoozeCount    Int      @default(0)
+  dataOrigin     String   @default("MANUAL")
+  createdAt      DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, dateKey])
+}
+
+model Task {
+  id                  String    @id @default(cuid())
+  userId              String
+  title               String
+  description         String?
+  category            String    @default("study") // daily | study | programming | assignment | work
+  taskNature          String    @default("MANDATORY") // MANDATORY | OPTIONAL | HABIT | CAREER_GOAL
+  priority            String    @default("HIGH") // HIGH | MEDIUM | LOW
+  status              String    @default("PENDING") // PENDING | IN_PROGRESS | COMPLETED
+  estimatedMinutes    Int       @default(45)
+  completedMinutes    Int       @default(0)
+  deadline            DateTime?
+  scheduledDate       String    // YYYY-MM-DD
+  prerequisiteTaskId  String?
+  completedAt         DateTime?
+  sourceDevice        String?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  user           User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  reminders      TaskReminder[]
+  progressLogs   TaskProgress[]
+  studySessions  StudySession[]
+  focusSessions  FocusSession[]
+
+  @@index([userId, scheduledDate])
+  @@index([userId, status])
+}
+
+model TaskReminder {
+  id          String    @id @default(cuid())
+  taskId      String
+  remindAt    DateTime
+  sent        Boolean   @default(false)
+  message     String?
+  createdAt   DateTime  @default(now())
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([taskId, remindAt])
+}
+
+model TaskProgress {
+  id              String   @id @default(cuid())
+  userId          String
+  taskId          String
+  minutesLogged   Int
+  percentComplete Int
+  note            String?
+  recordedAt      DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([userId, taskId])
+}
+
+model DailyTaskSnapshot {
+  id                    String   @id @default(cuid())
+  userId                String
+  dateKey               String
+  totalTasks            Int
+  completedTasks        Int
+  pendingTasks          Int
+  overdueTasks          Int
+  mandatoryPendingTasks Int
+  completionPercent     Float
+  remainingMinutes      Int
+  availableMinutes      Int
+  feasible              Boolean
+  createdAt             DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, dateKey])
+}
+
+model StudySession {
+  id          String    @id @default(cuid())
+  userId      String
+  taskId      String?
+  title       String
+  targetMin   Int       @default(45)
+  actualMin   Int       @default(0)
+  status      String    @default("ACTIVE") // ACTIVE | PAUSED | COMPLETED | CANCELLED
+  startedAt   DateTime  @default(now())
+  endedAt     DateTime?
+
+  user User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  task Task? @relation(fields: [taskId], references: [id], onDelete: SetNull)
+
+  @@index([userId, status])
+}
+
+model FocusSession {
+  id                 String    @id @default(cuid())
+  userId             String
+  taskId             String?
+  interventionId     String?
+  title              String
+  plannedDurationMin Int       @default(25)
+  actualDurationSec  Int       @default(0)
+  status             String    @default("RUNNING") // RUNNING | PAUSED | COMPLETED | ABANDONED
+  startedAt          DateTime  @default(now())
+  pausedAt           DateTime?
+  endedAt            DateTime?
+  sourceDevice       String?
+
+  user User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  task Task? @relation(fields: [taskId], references: [id], onDelete: SetNull)
+
+  @@index([userId, status])
+}
+
+model DisciplineScore {
+  id                      String   @id @default(cuid())
+  userId                  String
+  dateKey                 String
+  disciplineScore         Float
+  productivityScore       Float
+  distractionControlScore Float
+  sleepConsistencyScore   Float
+  wakeupDisciplineScore   Float
+  missingDataFlags        String   @default("[]") // JSON array of missing components
+  policyNote              String?
+  calculatedAt            DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, dateKey])
+  @@index([userId, dateKey])
+}
+
+model ProductivityReport {
+  id              String   @id @default(cuid())
+  userId          String
+  periodType      String   // DAILY | WEEKLY | MONTHLY
+  periodKey       String
+  productiveMin   Int
+  distractionMin  Int
+  tasksCompleted  Int
+  tasksTotal      Int
+  avgDiscipline   Float
+  summaryJson     String
+  generatedAt     DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, periodType, periodKey])
+}
+
+model DailySchedule {
+  id        String   @id @default(cuid())
+  userId    String
+  dateKey   String
+  slotsJson String   // JSON array of schedule blocks
+  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, dateKey])
+}
+
+model OptimizedSchedule {
+  id              String   @id @default(cuid())
+  userId          String
+  dateKey         String
+  algorithm       String   @default("A_STAR")
+  totalCost       Float
+  feasible        Boolean  @default(true)
+  slotsJson       String
+  conflictsJson   String
+  explanation     String
+  createdAt       DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, dateKey])
+}
+
+model AStarPlanningResult {
+  id                      String   @id @default(cuid())
+  userId                  String
+  dateKey                 String
+  recommendedTaskId       String?
+  recommendedTaskTitle    String?
+  recommendedSequenceJson String
+  estimatedCompletionMin  Int
+  availableMinutes        Int
+  feasible                Boolean
+  deadlineWarningsJson    String
+  suggestedSessionMin     Int
+  alternativeScheduleJson String?
+  gCost                   Float
+  hCost                   Float
+  fCost                   Float
+  nodesExpanded           Int
+  explanation             String
+  createdAt               DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+model ProductivityStrategy {
+  id          String  @id @default(cuid())
+  code        String  @unique // A..J or strategy slug
+  name        String
+  description String
+  nodeType    String  // AND | OR | LEAF
+  baseCost    Float
+  benefit     Float
+}
+
+model AOStarResult {
+  id              String   @id @default(cuid())
+  userId          String
+  dateKey         String
+  selectedNodes   String   // JSON array
+  solutionGraph   String   // JSON object
+  totalCost       Float
+  expectedBenefit Float
+  explanation     String
+  createdAt       DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+model AOStarPlanningResult {
+  id                String   @id @default(cuid())
+  userId            String
+  dateKey           String
+  strictnessLevel   Int
+  rootNode          String
+  selectedActions   String   // JSON array of action codes A-J
+  solutionGraphJson String
+  totalCost         Float
+  netUtility        Float
+  explanation       String
+  createdAt         DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+model QuoteCategory {
+  id          String              @id @default(cuid())
+  code        String              @unique // A..H
+  slug        String              @unique
+  name        String
+  description String
+  quotes      MotivationalQuote[]
+}
+
+model MotivationalQuote {
+  id             String   @id @default(cuid())
+  code           String   @unique
+  textEn         String
+  textBn         String
+  categoryId     String
+  categorySlug   String   // career_development | time_management | programming_tech | academic_success | long_term_goals | overcoming_distractions | morning_discipline | evening_discipline
+  timeframe      String   // morning | afternoon | evening | night | late_night
+  careerRelevance String  @default("general")
+  relatedTaskType String  @default("study") // daily | study | programming | assignment | work | general
+  intensity      Int      @default(2) // 1..4
+  isActive       Boolean  @default(true)
+  isCustom       Boolean  @default(false)
+  createdByUserId String?
+  createdAt      DateTime @default(now())
+
+  category       QuoteCategory         @relation(fields: [categoryId], references: [id])
+  displayHistory QuoteDisplayHistory[]
+
+  @@index([categorySlug, timeframe, isActive])
+}
+
+model QuoteDisplayHistory {
+  id             String   @id @default(cuid())
+  userId         String
+  quoteId        String
+  appName        String
+  timeframe      String
+  language       String   @default("en")
+  displayedAt    DateTime @default(now())
+
+  user  User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  quote MotivationalQuote @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+
+  @@index([userId, displayedAt])
+}
+
+model InterventionStrategy {
+  id          String   @id @default(cuid())
+  code        String   @unique
+  name        String
+  actionsJson String
+  strictness  Int
+  description String
+}
+
+model InterventionEvent {
+  id                      String   @id @default(cuid())
+  userId                  String
+  deviceId                String?
+  appName                 String
+  sourcePlatform          String   // WEB | WINDOWS | ANDROID | EXTENSION
+  dateKey                 String   @default("") // YYYY-MM-DD in user's configured timezone
+  timeOfDay               String   @default("afternoon") // morning | afternoon | evening | night | late_night
+  hourOfDay               Int      @default(12)
+  pendingTaskCount        Int
+  overdueTaskCount        Int      @default(0)
+  mandatoryPending        Int
+  remainingMinutes        Int
+  recommendedTaskId       String?
+  recommendedTaskTitle    String?
+  recommendedTaskPriority String?
+  recommendedTaskCategory String?
+  quoteId                 String?
+  quoteCategory           String?
+  quoteText               String?
+  aostarStrategy          String?
+  astarAction             String?
+  aostarActionsJson       String
+  strictnessLevel         Int
+  dedupSignature          String?
+  eventKey                String?  @unique // Cross-device idempotent event identifier
+  startedFocusSession     Boolean  @default(false)
+  completedRecommendedTask Boolean @default(false)
+  continuedDistraction    Boolean  @default(false)
+  snoozedOrDismissed      Boolean  @default(false)
+  returnToFocusSec        Int?
+  observationWindowMin    Int      @default(30)
+  triggeredAt             DateTime @default(now())
+
+  user          User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  device        Device?               @relation(fields: [deviceId], references: [id], onDelete: SetNull)
+  results       InterventionResult[]
+  outcome       InterventionOutcome?
+  focusOutcomes FocusSessionOutcome[]
+
+  @@index([userId, triggeredAt])
+  @@index([userId, dateKey])
+  @@index([userId, timeOfDay])
+  @@index([userId, strictnessLevel])
+}
+
+model InterventionResult {
+  id               String   @id @default(cuid())
+  userId           String
+  interventionId   String
+  actionTaken      String   // COMPLETE_TASK | START_FOCUS | VIEW_TASKS | SNOOZE | DISMISS | CONTINUE | TEMP_BLOCK
+  snoozeMinutes    Int?
+  blockMinutes     Int?
+  taskCompleted    Boolean  @default(false)
+  recordedAt       DateTime @default(now())
+
+  user         User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  intervention InterventionEvent @relation(fields: [interventionId], references: [id], onDelete: Cascade)
+
+  @@index([userId, recordedAt])
+}
+
+model InterventionOutcome {
+  id                   String   @id @default(cuid())
+  userId               String
+  interventionId       String   @unique
+  deviceId             String?
+  outcomeCategory      String   // SUCCESSFUL_INTERVENTION | TASK_COMPLETION | PARTIAL_SUCCESS | SNOOZED | DISMISSED | CONTINUED_DISTRACTION | EXPIRED | INCONCLUSIVE
+  userResponse         String?
+  startedFocusSession  Boolean  @default(false)
+  completedTask        Boolean  @default(false)
+  continuedDistraction Boolean  @default(false)
+  snoozedOrDismissed   Boolean  @default(false)
+  returnToFocusSec     Int?
+  taskInitiationSec    Int?
+  observationWindowMin Int      @default(30)
+  classifiedAt         DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  user         User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  intervention InterventionEvent @relation(fields: [interventionId], references: [id], onDelete: Cascade)
+
+  @@index([userId, outcomeCategory])
+  @@index([userId, classifiedAt])
+}
+
+model InterventionMetric {
+  id                        String   @id @default(cuid())
+  userId                    String
+  periodKey                 String   // e.g. 7d | 30d | 90d | all
+  totalValidInterventions   Int
+  eligibleInterventions     Int
+  responseActions           Int
+  focusConversions          Int
+  taskCompletions           Int
+  dismissals                Int
+  continuedDistractions     Int
+  measuredReturnsCount      Int
+  totalReturnToFocusSec     Int
+  responseRate              Float?
+  focusConversionRate       Float?
+  taskCompletionRate        Float?
+  dismissalRate             Float?
+  distractionContinueRate   Float?
+  avgReturnToFocusSec       Float?
+  computedAt                DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, periodKey])
+  @@index([userId, periodKey])
+}
+
+model QuotationPerformance {
+  id                        String   @id @default(cuid())
+  userId                    String
+  quoteId                   String
+  categorySlug              String
+  timeframe                 String
+  displaysCount             Int      @default(0)
+  focusStartsCount          Int      @default(0)
+  taskCompletionsCount      Int      @default(0)
+  returnCount               Int      @default(0)
+  dismissalsCount           Int      @default(0)
+  continuedDistractionCount Int      @default(0)
+  repeatOpeningsAfter       Int      @default(0)
+  avgReturnToFocusSec       Float?
+  effectivenessRate         Float?
+  confidenceLevel           String   @default("INSUFFICIENT") // INSUFFICIENT | LOW | MODERATE | HIGH
+  updatedAt                 DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, quoteId])
+  @@index([userId, categorySlug, timeframe])
+}
+
+model StrategyPerformance {
+  id                        String   @id @default(cuid())
+  userId                    String
+  strategyKey               String
+  strategyName              String
+  strictnessLevel           Int
+  interventionsCount        Int      @default(0)
+  responsesCount            Int      @default(0)
+  focusConversionsCount     Int      @default(0)
+  taskCompletionsCount      Int      @default(0)
+  dismissalsCount           Int      @default(0)
+  continuedDistractionCount Int      @default(0)
+  avgReturnToFocusSec       Float?
+  successRate               Float?
+  confidenceLevel           String   @default("INSUFFICIENT")
+  updatedAt                 DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, strategyKey, strictnessLevel])
+  @@index([userId, strictnessLevel])
+}
+
+model FocusSessionOutcome {
+  id             String   @id @default(cuid())
+  userId         String
+  focusSessionId String   @unique
+  deviceId       String?
+  interventionId String?
+  taskId         String?
+  plannedMin     Int
+  actualSec      Int      @default(0)
+  completed      Boolean  @default(false)
+  taskCompleted  Boolean  @default(false)
+  timeToStartSec Int?
+  recordedAt     DateTime @default(now())
+
+  user         User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  intervention InterventionEvent? @relation(fields: [interventionId], references: [id], onDelete: SetNull)
+
+  @@index([userId, recordedAt])
+  @@index([interventionId])
+}
+
+model DailyInterventionSummary {
+  id                    String   @id @default(cuid())
+  userId                String
+  dateKey               String
+  totalInterventions    Int
+  responseActions       Int
+  focusConversions      Int
+  taskCompletions       Int
+  dismissals            Int
+  continuedDistractions Int
+  avgReturnToFocusSec   Float?
+  responseRate          Float?
+  focusConversionRate   Float?
+  taskCompletionRate    Float?
+  updatedAt             DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, dateKey])
+  @@index([userId, dateKey])
+}
+
+model WeeklyInterventionSummary {
+  id                    String   @id @default(cuid())
+  userId                String
+  weekKey               String   // e.g. 2026-W50
+  startDate             String
+  endDate               String
+  totalInterventions    Int
+  responseActions       Int
+  focusConversions      Int
+  taskCompletions       Int
+  dismissals            Int
+  continuedDistractions Int
+  avgReturnToFocusSec   Float?
+  responseRate          Float?
+  focusConversionRate   Float?
+  taskCompletionRate    Float?
+  updatedAt             DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, weekKey])
+  @@index([userId, weekKey])
+}
+
+model MonthlyInterventionSummary {
+  id                    String   @id @default(cuid())
+  userId                String
+  monthKey              String   // e.g. 2026-12
+  totalInterventions    Int
+  responseActions       Int
+  focusConversions      Int
+  taskCompletions       Int
+  dismissals            Int
+  continuedDistractions Int
+  avgReturnToFocusSec   Float?
+  responseRate          Float?
+  focusConversionRate   Float?
+  taskCompletionRate    Float?
+  updatedAt             DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, monthKey])
+  @@index([userId, monthKey])
+}
+
+model PersonalizedInsight {
+  id          String   @id @default(cuid())
+  userId      String
+  insightKey  String
+  category    String   // TIMEFRAME | QUOTATION | STRICTNESS | TASK_PATTERN | RETURN_TIME | INSUFFICIENT
+  message     String
+  sampleSize  Int
+  periodLabel String
+  confidence  String   // INSUFFICIENT | LOW | MODERATE | HIGH
+  generatedAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, insightKey])
+  @@index([userId, generatedAt])
+}
+
+model AlgorithmFeedbackRecord {
+  id                 String   @id @default(cuid())
+  userId             String
+  algorithm          String   // A_STAR | AO_STAR
+  parameterKey       String
+  adjustmentSummary  String
+  evidenceSampleSize Int
+  confidence         String   // INSUFFICIENT | LOW | MODERATE | HIGH
+  payloadJson        String
+  recordedAt         DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, algorithm, recordedAt])
+}
+
+model Notification {
+  id         String   @id @default(cuid())
+  userId     String
+  type       String   // INTERVENTION | REMINDER | DISCIPLINE | SYNC | SYSTEM
+  title      String
+  message    String
+  appContext String?
+  read       Boolean  @default(false)
+  createdAt  DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, read, createdAt])
+}
+
+model SyncEvent {
+  id         String   @id @default(cuid())
+  userId     String
+  deviceId   String?
+  eventType  String
+  entityType String
+  entityId   String?
+  payloadJson String
+  createdAt  DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+model AdminAuditLog {
+  id           String   @id @default(cuid())
+  adminUserId  String
+  targetUserId String?
+  action       String
+  detailsJson  String
+  createdAt    DateTime @default(now())
+
+  admin  User  @relation("AdminActor", fields: [adminUserId], references: [id], onDelete: Cascade)
+  target User? @relation("AuditTarget", fields: [targetUserId], references: [id], onDelete: SetNull)
+
+  @@index([adminUserId, createdAt])
+}

@@ -1,0 +1,1032 @@
+# MASTER DEVELOPMENT PROMPT
+# PROJECT: FOCUSTRACE
+## Cross-Device Digital Activity Monitoring and Personal Productivity Management System
+
+Act as a senior full-stack software architect, AI engineer, UI/UX designer, cybersecurity engineer, Windows desktop developer, and Android application developer.
+
+Your task is to design and develop a complete, functional, production-oriented software ecosystem named **FocusTrace**.
+
+This is not merely a website or a static dashboard. It must be a cross-device productivity monitoring and management platform that connects Windows PCs, Android smartphones, and web browsers through one secure Google account.
+
+Build the application with a strong emphasis on:
+- Real functionality rather than visual demonstrations.
+- Reliable cross-device synchronization.
+- Accurate activity tracking.
+- Lightweight performance.
+- Secure authentication.
+- Deterministic AI search algorithms.
+- Responsive and consistent user experience.
+- Modular, maintainable architecture.
+
+---
+
+# 1. PROJECT OVERVIEW
+
+Project Name: FocusTrace
+
+Project Category: Full-Stack Application with Artificial Intelligence Search Algorithms.
+
+Main Domain: Digital Well-being and Personal Productivity.
+
+Primary AI Algorithms:
+- A* Search
+- AO* Search
+
+Target Platforms:
+1. Windows PC/Desktop.
+2. Android smartphones.
+3. Web browsers.
+4. Responsive mobile web application.
+
+Main Users:
+- Students.
+- University students.
+- Professionals.
+- Individuals seeking better digital discipline.
+
+The primary objective is to monitor digital activities, analyze productivity habits, manage tasks, optimize daily routines, and reduce unnecessary digital distractions.
+
+The platform must allow users to access their personal productivity ecosystem from any supported device using the same Google account.
+
+# 2. MOST IMPORTANT REQUIREMENT: REAL-TIME CROSS-DEVICE SYNCHRONIZATION
+
+This is one of the highest-priority requirements.
+
+Implement a unified cross-device synchronization architecture.
+
+## 2.1 Google Account Authentication
+
+Users must be able to sign in using Google Authentication.
+
+Use:
+- Firebase Authentication with Google Sign-In.
+- Secure backend verification of Firebase ID tokens.
+- User-specific data isolation.
+- Secure session management.
+
+A single Google account must connect all registered devices.
+
+Example:
+
+User signs in using the same Google account on:
+- Windows PC.
+- Android Phone.
+- Chrome Browser.
+- Another supported browser.
+
+All these devices must access the same account data.
+
+## 2.2 Unified Data Synchronization
+
+Synchronize the following information across all connected devices:
+
+- User profile.
+- Profile picture.
+- Daily tasks.
+- Completed tasks.
+- Pending tasks.
+- Study schedules.
+- Work schedules.
+- Screen-time records.
+- Application usage reports.
+- Website usage reports.
+- Sleep records.
+- Wake-up records.
+- Alarm information.
+- Snooze records.
+- Productivity scores.
+- Discipline scores.
+- A* optimized schedules.
+- AO* recommendations.
+- Application blocking preferences.
+- Website blocking preferences.
+- Motivational messages.
+- Notification preferences.
+- Device configurations.
+- Dashboard preferences.
+
+If a user creates a task on their PC, it must appear on their phone.
+
+If the user completes a task on their phone, the PC dashboard must update automatically.
+
+If the user changes a schedule on one device, all other connected devices must receive the update.
+
+## 2.3 Synchronization Technology
+
+Implement:
+
+- Socket.IO for real-time bidirectional communication.
+- REST API for normal data operations.
+- Firebase Authentication for identity.
+- Server-authoritative data persistence.
+- Local caching for offline availability.
+- Optimistic UI updates.
+- Automatic background synchronization.
+- Reconnection handling.
+- Conflict resolution.
+- Event-based synchronization.
+
+Target the lowest practical synchronization latency.
+
+Aim for approximately 5 milliseconds or less on suitable local networks and optimized conditions, but do not falsely guarantee a 5ms Internet-wide synchronization SLA.
+
+The system must immediately update the local interface and synchronize with the server as quickly as network conditions allow.
+
+Do not require manual refresh.
+
+## 2.4 Cross-Device Interface Consistency
+
+The PC and mobile versions must use the same application architecture, account data, routes, and functional modules.
+
+For example:
+
+If a user opens the FocusTrace Dashboard on PC and then logs into the same account on a phone, the phone should show the same dashboard information.
+
+The user should be able to access the same pages, reports, tasks, settings, schedules, and charts.
+
+Preserve synchronized navigation context where appropriate, such as the selected dashboard section or currently selected task.
+
+Implement responsive layouts:
+- Desktop: Full sidebar and detailed dashboard.
+- Tablet: Adaptive sidebar.
+- Mobile: Compact navigation and mobile-friendly cards.
+
+Do not create two separate applications with independent data.
+
+Both interfaces must use the same backend and account data.
+
+Important: Responsive consistency means equivalent information and functionality, not pixel-for-pixel screen mirroring or remote desktop streaming.
+
+# 3. CORE SYSTEM MODULES
+
+Implement every module below.
+
+## 3.1 Digital Activity Monitoring
+
+Monitor supported application and website usage.
+
+Features:
+
+- Daily screen-time statistics.
+- Weekly screen-time statistics.
+- Monthly activity reports.
+- Application usage duration.
+- Website usage duration.
+- Application launch frequency.
+- Productive application categorization.
+- Entertainment application categorization.
+- Communication application categorization.
+- Utility application categorization.
+- Device-wise activity tracking.
+- Historical activity records.
+- Usage trends.
+- Most frequently used applications.
+- Most visited websites.
+- Distraction analysis.
+
+Allow users to customize application categories.
+
+Example:
+
+Productive:
+- Visual Studio Code.
+- GitHub.
+- Microsoft Word.
+- Google Docs.
+
+Entertainment:
+- Facebook.
+- Instagram.
+- TikTok.
+- YouTube.
+
+Communication:
+- WhatsApp.
+- Telegram.
+- Messenger.
+
+The user must be able to add, remove, and recategorize applications.
+
+### Windows Monitoring
+
+Develop a lightweight Python desktop monitoring agent.
+
+It should collect:
+- Active application name.
+- Application usage duration.
+- Window activity duration.
+- Application launch events.
+- Supported browser activity.
+- Website visit duration where browser integration permits.
+
+Use appropriate Windows APIs and permission-aware monitoring.
+
+### Browser Monitoring
+
+Develop a browser extension for supported Chromium-based browsers.
+
+Features:
+- Website visit detection.
+- Active website duration.
+- Website categorization.
+- Domain-level usage statistics.
+- Selected distracting website detection.
+- Website blocking integration.
+
+Do not assume that a normal website can inspect all browser activity.
+
+### Android Monitoring
+
+Develop a native Android application using Kotlin.
+
+Use Android UsageStatsManager and appropriate runtime permissions.
+
+Features:
+- Application usage duration.
+- Foreground application information where permitted.
+- Daily application usage.
+- Application launch/activity statistics where supported.
+- Sleep and wake-up routine records.
+- Notification reminders.
+- Configurable distraction alerts.
+
+Respect Android background execution restrictions and platform policies.
+
+Do not silently collect sensitive data.
+
+# 4. DAILY ROUTINE AND ALARM MONITORING
+
+Develop a dedicated routine monitoring module.
+
+Features:
+
+- Scheduled alarm time.
+- Actual waking time.
+- Number of snoozes.
+- Time between waking up and first phone usage.
+- Sleep duration.
+- Sleeping consistency.
+- Wake-up consistency.
+- Daily morning routine reports.
+- Weekly routine analysis.
+
+Allow manual entry where automatic detection is unavailable.
+
+Provide visual charts and historical comparisons.
+
+Clearly distinguish automatically detected information from manually entered information.
+
+# 5. DAILY TASK MANAGEMENT
+
+Create a complete task management system.
+
+Users can:
+
+- Create daily tasks.
+- Create study tasks.
+- Create programming tasks.
+- Create assignment tasks.
+- Create work tasks.
+- Set deadlines.
+- Set priorities.
+- Set estimated completion time.
+- Set reminders.
+- Edit tasks.
+- Delete tasks.
+- Mark tasks completed.
+- Track pending tasks.
+- View overdue tasks.
+- View daily progress.
+
+Provide:
+- Today.
+- Upcoming.
+- Completed.
+- Overdue.
+- Calendar view.
+- Task statistics.
+
+All task operations must synchronize across devices.
+
+# 6. APPLICATION-OPENING REMINDER SYSTEM
+
+This is a special feature of FocusTrace.
+
+When a user attempts to open a selected distracting application before completing important tasks, the system should check the pending task list.
+
+Example distracting applications:
+- Facebook.
+- Instagram.
+- YouTube.
+- TikTok.
+- Other user-selected applications.
+
+If pending tasks exist, display a notification:
+
+"You still have 2 unfinished study tasks. Complete your priorities before spending time on social media."
+
+Provide these actions:
+
+1. Return to pending tasks.
+2. Start a study session.
+3. Snooze the reminder.
+4. Continue to the application.
+5. Temporarily block the application, if enabled.
+
+Allow users to configure:
+- Which applications trigger reminders.
+- Which tasks are considered important.
+- Reminder frequency.
+- Blocking duration.
+- Snooze duration.
+- Strict mode.
+- Optional interruption mode.
+
+Implement this functionality through the Windows desktop agent and supported Android permission-based services.
+
+Do not pretend that a web dashboard alone can intercept native application launches.
+
+# 7. MOTIVATIONAL INTERRUPTION SYSTEM
+
+Develop a motivational notification engine.
+
+Whenever a user attempts to access a selected distracting application while important tasks remain incomplete, display a motivational message.
+
+Example messages:
+
+1. "Your future is created by what you do today, not tomorrow."
+2. "Don't exchange your future goals for a few minutes of distraction."
+3. "Small daily improvements lead to remarkable long-term results."
+4. "Time is limited. Use it for something that moves you forward."
+
+Features:
+
+- Randomized motivational messages.
+- Avoid repeating the same message too frequently.
+- Custom user messages.
+- Task-specific reminders.
+- Configurable notification frequency.
+- Pending-task warnings.
+- Optional application blocking.
+- Notification history.
+
+The system must dynamically select messages based on context.
+
+# 8. DISCIPLINE SCORE CALCULATION
+
+Calculate a daily Discipline Score between 0 and 100.
+
+Use the proposal's exact formula:
+
+DS = 0.35P + 0.25R + 0.20S + 0.20W
+
+Where:
+
+P = Productivity Score.
+
+R = Distraction Control Score.
+
+S = Sleep Consistency Score.
+
+W = Wake-up Discipline Score.
+
+Each component must be calculated on a scale of 0–100.
+
+Display:
+- Daily discipline score.
+- Weekly average.
+- Monthly average.
+- Score history.
+- Score trends.
+- Individual component scores.
+
+Show how each component contributes to the final score.
+
+Never invent missing activity data. Clearly identify unavailable data and apply a documented missing-data policy.
+
+This score is a project-defined productivity indicator, not a medical or psychological assessment.
+
+# 9. A* SEARCH-BASED DAILY SCHEDULE OPTIMIZATION
+
+Implement the actual A* Search algorithm using Python.
+
+Purpose:
+
+Generate an optimized daily schedule based on:
+- Existing routines.
+- User-defined goals.
+- Available time.
+- Study duration.
+- Work duration.
+- Sleep requirements.
+- Task priorities.
+- Deadlines.
+- Personal preferences.
+- Social media limits.
+
+Example:
+
+A user wants to:
+- Study for 2 hours.
+- Practice programming for 3 hours.
+- Limit social media to 30 minutes.
+- Maintain 8 hours of sleep.
+
+The A* algorithm should search for a suitable arrangement of activities.
+
+Use:
+
+f(n) = g(n) + h(n)
+
+Where:
+
+g(n) = Cost from initial state.
+
+h(n) = Estimated remaining cost.
+
+f(n) = Total estimated cost.
+
+Implement:
+- Initial state.
+- Goal state.
+- State transition rules.
+- Cost function.
+- Heuristic function.
+- Priority queue.
+- Goal detection.
+- Path reconstruction.
+
+Display:
+- Existing schedule.
+- Optimized schedule.
+- Time allocation.
+- Conflicts.
+- Suggested improvements.
+- Explanation of changes.
+
+The algorithm must actually execute and produce results. Do not create a fake A* interface.
+
+# 10. AO* SEARCH-BASED PRODUCTIVITY STRATEGY PLANNING
+
+Implement the actual AO* Search algorithm using Python.
+
+Purpose:
+
+Identify suitable combinations of productivity improvement strategies.
+
+Possible strategies:
+
+- Setting application usage limits.
+- Blocking distracting websites.
+- Enabling application-opening reminders.
+- Disabling unnecessary notifications.
+- Creating dedicated study sessions.
+- Establishing fixed sleeping schedules.
+
+Represent the problem using an AND-OR graph.
+
+OR nodes:
+Alternative strategies where one suitable option can be selected.
+
+AND nodes:
+Situations where multiple actions are required together.
+
+The algorithm must:
+
+- Construct the AND-OR graph.
+- Evaluate alternative strategies.
+- Calculate estimated costs.
+- Propagate costs.
+- Select the best solution graph.
+- Return selected strategies.
+- Explain why those strategies were selected.
+
+Do not replace AO* with ordinary recommendation rules.
+
+The algorithm must be independently testable.
+
+# 11. PERSONALIZED PRODUCTIVITY ASSISTANT
+
+Develop an intelligent productivity assistant.
+
+It should analyze:
+- Daily activity.
+- Weekly reports.
+- Productivity scores.
+- Discipline scores.
+- Task completion rates.
+- Sleep consistency.
+- Distraction patterns.
+- A* schedule results.
+- AO* strategy results.
+
+Features:
+
+- Daily productivity summaries.
+- Weekly performance reviews.
+- Personalized improvement suggestions.
+- Routine improvement plans.
+- Schedule explanations.
+- Task prioritization suggestions.
+- Distraction pattern identification.
+
+Use deterministic algorithms for all numerical calculations and search algorithms.
+
+An optional Gemini-powered conversational interface may explain the results, but it must never replace the actual A* and AO* implementations.
+
+The assistant must not fabricate activity records or productivity statistics.
+
+# 12. AUTHENTICATION AND ADMINISTRATION
+
+Implement secure multi-user authentication.
+
+## User Panel
+
+- Google login.
+- Personal profile.
+- Profile picture.
+- Device registration.
+- Connected device list.
+- Activity history.
+- Productivity reports.
+- Daily tasks.
+- Personal schedules.
+- Productivity plans.
+- Notification settings.
+- Privacy settings.
+
+## Admin Panel
+
+- Total registered users.
+- Active users.
+- User search.
+- User account management.
+- Activate accounts.
+- Suspend accounts.
+- Manage roles.
+- System statistics.
+- Device registration overview.
+- System health information.
+
+Roles:
+- User.
+- Administrator.
+
+Backend authorization is mandatory.
+
+Never rely only on frontend role checks.
+
+Regular users must never access administrative endpoints.
+
+# 13. CROSS-DEVICE DEVICE MANAGEMENT
+
+Create a dedicated device management section.
+
+Display:
+
+- Device name.
+- Device type.
+- Operating system.
+- Registration date.
+- Last synchronization time.
+- Connection status.
+- Last activity.
+- Device permissions.
+- Device-specific monitoring status.
+
+Allow users to:
+- Rename devices.
+- Disconnect devices.
+- Remove devices.
+- View connected sessions.
+- Manage device-specific monitoring permissions.
+
+Use secure device registration and authentication.
+
+# 14. UI/UX DESIGN REQUIREMENTS
+
+Create a premium, modern, professional productivity dashboard.
+
+Design direction:
+
+- Minimalist.
+- Modern.
+- Clean.
+- Premium.
+- Professional.
+- Data-driven.
+- Responsive.
+
+Suggested visual style:
+
+- Background: #080B12.
+- Secondary background: #111827.
+- Primary accent: #3B82F6.
+- Secondary accent: #8B5CF6.
+- Success: #10B981.
+- Warning: #F59E0B.
+- Text: #F9FAFB.
+- Muted text: #9CA3AF.
+
+Use:
+- Tailwind CSS.
+- Lucide icons.
+- Chart.js.
+- Responsive cards.
+- Clean typography.
+- Subtle animations.
+- Proper spacing.
+- Accessible components.
+
+## Main Dashboard
+
+Display:
+
+1. Welcome message.
+2. Today's discipline score.
+3. Total screen time.
+4. Productive time.
+5. Distraction time.
+6. Completed tasks.
+7. Pending tasks.
+8. Sleep duration.
+9. Wake-up statistics.
+10. Productivity trend.
+11. Application usage chart.
+12. Website usage chart.
+13. Upcoming reminders.
+14. A* optimized schedule.
+15. AO* recommendations.
+16. Connected devices.
+17. Synchronization status.
+
+## Navigation
+
+Create these sections:
+
+- Dashboard.
+- Activity Monitoring.
+- Application Usage.
+- Website Usage.
+- Daily Routine.
+- Task Manager.
+- Study Planner.
+- A* Schedule Optimizer.
+- AO* Strategy Planner.
+- Productivity Assistant.
+- Discipline Score.
+- Reports & Analytics.
+- Notifications.
+- Connected Devices.
+- Settings.
+- Admin Panel.
+
+Every navigation item must lead to a functional page.
+
+Do not create empty pages or decorative buttons.
+
+# 15. TECHNOLOGY STACK
+
+Follow the proposed academic project technology stack as closely as possible.
+
+Frontend:
+- React.
+- JavaScript or TypeScript.
+- Tailwind CSS.
+- Lucide React.
+- Chart.js.
+
+Backend:
+- Node.js.
+- Express.js.
+- REST API.
+- Socket.IO.
+
+Database:
+- SQLite.
+- Prisma ORM.
+- Persistent server-side storage.
+- Proper database migrations.
+
+Authentication:
+- Firebase Authentication.
+- Google Sign-In.
+- Firebase ID token verification on the backend.
+- Secure authorization.
+
+AI Algorithms:
+- Python.
+- A* Search.
+- AO* Search.
+
+Desktop Monitoring:
+- Python.
+- Windows-compatible APIs.
+
+Android:
+- Kotlin.
+- Android UsageStatsManager.
+- Permission-aware background services.
+
+Browser:
+- Chromium browser extension.
+- Website activity monitoring.
+- Website distraction detection.
+
+Version Control:
+- Git.
+- GitHub.
+
+Keep SQLite as the primary project database in the initial implementation. Design the persistence layer so that a production database migration is possible without rewriting the application.
+
+# 16. PERFORMANCE AND LIGHTWEIGHT ARCHITECTURE
+
+Performance is a major priority.
+
+The application must work efficiently on low-configuration devices.
+
+Avoid:
+- Unnecessary animations.
+- Heavy dependencies.
+- Excessive background polling.
+- Unnecessary API requests.
+- Large component trees.
+- Unoptimized database queries.
+- Duplicate event listeners.
+- Memory leaks.
+- Excessive real-time updates.
+
+Implement:
+- Lazy loading.
+- Code splitting.
+- Pagination.
+- Database indexing.
+- Debounced search.
+- Efficient caching.
+- Incremental synchronization.
+- Background processing.
+- Optimized React rendering.
+- Automatic reconnection.
+
+The application must remain responsive even when historical activity records become large.
+
+Use WebSockets for event-based updates rather than repeatedly refreshing the entire dashboard.
+
+# 17. DATA SECURITY AND PRIVACY
+
+Implement:
+
+- Secure Google authentication.
+- Server-side token verification.
+- Input validation.
+- Authorization middleware.
+- Secure API endpoints.
+- Rate limiting.
+- Secure password handling if email/password authentication is added.
+- Protected admin routes.
+- User-specific data access.
+- Secure device registration.
+- Safe error handling.
+- Audit logs for administrative actions.
+
+Collect only information required for the stated productivity features.
+
+Provide clear consent and permission screens before device monitoring begins.
+
+Allow users to pause monitoring and delete their personal activity data.
+
+Never secretly collect passwords, private messages, keystrokes, or unrelated personal content.
+
+# 18. DATABASE DESIGN
+
+Create a normalized Prisma database schema.
+
+Include appropriate models for:
+
+- User.
+- UserProfile.
+- Device.
+- DeviceSession.
+- ActivityLog.
+- Application.
+- ApplicationCategory.
+- WebsiteVisit.
+- WebsiteCategory.
+- DailyRoutine.
+- SleepRecord.
+- AlarmRecord.
+- Task.
+- TaskReminder.
+- StudySession.
+- DisciplineScore.
+- ProductivityReport.
+- DailySchedule.
+- OptimizedSchedule.
+- ProductivityStrategy.
+- AOStarResult.
+- Notification.
+- MotivationalQuote.
+- UserSettings.
+- SyncEvent.
+- AdminAuditLog.
+
+Use:
+- Unique IDs.
+- Foreign keys.
+- Timestamps.
+- Proper indexes.
+- Referential integrity.
+
+All personal data must be associated with the correct authenticated user.
+
+# 19. API AND REAL-TIME EVENT ARCHITECTURE
+
+Create properly structured API endpoints.
+
+Example:
+
+/api/auth
+/api/users
+/api/devices
+/api/activity
+/api/applications
+/api/websites
+/api/routines
+/api/tasks
+/api/reminders
+/api/discipline
+/api/schedule
+/api/astar
+/api/aostar
+/api/assistant
+/api/reports
+/api/notifications
+/api/admin
+/api/sync
+
+Socket.IO events should include:
+
+- device:connected
+- device:disconnected
+- task:created
+- task:updated
+- task:completed
+- task:deleted
+- activity:updated
+- routine:updated
+- schedule:updated
+- discipline:updated
+- notification:created
+- settings:updated
+- sync:completed
+
+Use authenticated Socket.IO connections and user-specific rooms.
+
+Validate all incoming events.
+
+Avoid broadcasting private user data to other accounts.
+
+# 20. DEVELOPMENT AND IMPLEMENTATION RULES
+
+Follow these rules strictly.
+
+1. First inspect the existing project environment.
+2. Design a modular architecture.
+3. Build a working backend.
+4. Implement database models and migrations.
+5. Implement Google authentication.
+6. Implement cross-device synchronization.
+7. Build the responsive web dashboard.
+8. Implement the actual A* algorithm.
+9. Implement the actual AO* algorithm.
+10. Build the Windows monitoring agent.
+11. Build the Android application.
+12. Build the browser extension.
+13. Connect all components to the same backend.
+14. Implement testing.
+15. Document the setup and deployment process.
+
+Do not attempt to fake native functionality inside a normal website.
+
+Do not claim Windows or Android monitoring is operational until the respective native component has actually been implemented and tested.
+
+If a capability requires a platform-specific permission, display the permission requirement and explain how to enable it.
+
+If an external service requires API credentials, create a proper configuration guide and never hardcode secrets.
+
+Do not leave TODO placeholders for essential functionality.
+
+Do not use fake activity records in production mode.
+
+Demo data must be clearly identified and removable.
+
+# 21. TESTING REQUIREMENTS
+
+Create tests for:
+
+- Google authentication.
+- User data isolation.
+- Task creation.
+- Task synchronization.
+- Device registration.
+- Activity aggregation.
+- Discipline score calculation.
+- A* search.
+- AO* search.
+- Notification generation.
+- API authorization.
+- Database persistence.
+- WebSocket reconnection.
+
+Cross-device acceptance tests:
+
+Test A:
+Create a task on PC. Confirm that it appears on Android.
+
+Test B:
+Complete a task on Android. Confirm that PC updates automatically.
+
+Test C:
+Change a schedule on PC. Confirm that Android receives the update.
+
+Test D:
+Disconnect a device from the Internet, create an offline-supported change, reconnect it, and verify synchronization.
+
+Test E:
+Sign out and sign back in using the same Google account. Confirm that stored data remains available.
+
+Test F:
+Sign in with another Google account. Confirm that the first account's private information is inaccessible.
+
+Test G:
+Verify that multiple devices do not create duplicate activity records during reconnection.
+
+# 22. DOCUMENTATION
+
+Generate:
+
+- README.md.
+- PROJECT_ARCHITECTURE.md.
+- DATABASE_SCHEMA.md.
+- API_DOCUMENTATION.md.
+- SYNC_ARCHITECTURE.md.
+- A_STAR_IMPLEMENTATION.md.
+- AO_STAR_IMPLEMENTATION.md.
+- WINDOWS_AGENT_SETUP.md.
+- ANDROID_SETUP.md.
+- BROWSER_EXTENSION_SETUP.md.
+- FIREBASE_SETUP.md.
+- DEPLOYMENT_GUIDE.md.
+- TESTING_GUIDE.md.
+
+Provide clear installation instructions for Windows.
+
+Explain how to configure Firebase Google Authentication.
+
+Explain how to run the backend, frontend, Python algorithms, desktop agent, Android app, and browser extension.
+
+# 23. FINAL DEVELOPMENT OBJECTIVE
+
+The final result must be a genuinely functional FocusTrace ecosystem.
+
+It must include:
+
+1. Responsive web application.
+2. Google authentication.
+3. Unified cross-device accounts.
+4. Real-time synchronization.
+5. Windows activity monitoring.
+6. Android activity monitoring.
+7. Browser website monitoring.
+8. Sleep and wake-up monitoring.
+9. Daily task management.
+10. Study reminders.
+11. Motivational interruption system.
+12. Discipline score calculation.
+13. Actual A* Search implementation.
+14. Actual AO* Search implementation.
+15. Personalized productivity assistant.
+16. User dashboard.
+17. Admin dashboard.
+18. Device management.
+19. Historical analytics.
+20. Security and privacy controls.
+
+**MOST IMPORTANT FINAL INSTRUCTION:**
+
+Do not prioritize a beautiful-looking prototype over a working software system.
+
+Build the project with real database operations, real authentication, functional APIs, working synchronization, actual algorithms, and properly connected modules.
+
+The same Google account must provide a unified productivity experience across PC, Android, and supported web browsers.
+
+Every important feature must have a clear implementation status:
+- Fully implemented.
+- Partially implemented.
+- Requires native application.
+- Requires user permission.
+- Requires external configuration.
+
+Never mark an unfinished feature as completed.
+
+Develop FocusTrace as a modular, scalable, secure, lightweight, and maintainable software product.

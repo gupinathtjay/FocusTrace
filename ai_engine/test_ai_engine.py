@@ -1,0 +1,180 @@
+import unittest
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from astar_planner import run_astar
+from aostar_planner import run_aostar
+
+
+class TestFocusTraceAIEngine(unittest.TestCase):
+    def test_astar_respects_prerequisites_and_deadlines(self):
+        payload = {
+            "currentTimeMin": 540,  # 09:00
+            "sleepStartMin": 1380,  # 23:00
+            "fixedCommitments": [{"title": "Lecture", "startMin": 600, "endMin": 660}],
+            "tasks": [
+                {
+                    "id": "t1",
+                    "title": "Read COA Chapter 3",
+                    "priority": "MEDIUM",
+                    "taskNature": "MANDATORY",
+                    "estimatedMinutes": 45,
+                    "deadlineMin": 900,
+                },
+                {
+                    "id": "t2",
+                    "title": "Complete COA Assignment",
+                    "priority": "HIGH",
+                    "taskNature": "MANDATORY",
+                    "estimatedMinutes": 60,
+                    "deadlineMin": 720,
+                    "prerequisiteTaskId": "t1",
+                },
+            ],
+        }
+        res = run_astar(payload)
+        self.assertTrue(res["feasible"])
+        seq_ids = [s["taskId"] for s in res["recommendedSequence"]]
+        self.assertEqual(seq_ids, ["t1", "t2"])
+        self.assertGreaterEqual(res["nodesExpanded"], 2)
+
+    def test_astar_handles_overload_with_revised_schedule(self):
+        payload = {
+            "currentTimeMin": 1200,  # 20:00
+            "sleepStartMin": 1320,  # 22:00 (only 120 min available)
+            "fixedCommitments": [],
+            "tasks": [
+                {"id": "a", "title": "Urgent Exam Review", "priority": "HIGH", "taskNature": "MANDATORY", "estimatedMinutes": 90, "deadlineMin": 1300},
+                {"id": "b", "title": "Optional Reading", "priority": "LOW", "taskNature": "OPTIONAL", "estimatedMinutes": 60, "deadlineMin": 1400},
+                {"id": "c", "title": "Side Project Cleanup", "priority": "LOW", "taskNature": "OPTIONAL", "estimatedMinutes": 60, "deadlineMin": 1400},
+            ],
+        }
+        res = run_astar(payload)
+        self.assertFalse(res["feasible"])
+        self.assertIsNotNone(res["alternativeSchedule"])
+        scheduled_ids = [s["taskId"] for s in res["scheduledSlots"]]
+        self.assertIn("a", scheduled_ids)
+        self.assertGreaterEqual(len(res["deferredTasks"]), 1)
+
+    def test_aostar_selects_strict_vs_gentle_vs_late_night(self):
+        gentle = run_aostar({"strictnessLevel": 1, "pendingTaskCount": 1, "mandatoryPending": 1, "isLateNight": False})
+        self.assertEqual(gentle["chosenStrategy"], "Gentle Strategy")
+        self.assertTrue(gentle["solved"])
+
+        strict = run_aostar({
+            "strictnessLevel": 3,
+            "pendingTaskCount": 4,
+            "mandatoryPending": 4,
+            "overdueCount": 1,
+            "closestDeadlineMin": 90,
+            "distractionFrequency": 5,
+            "remainingWorkMin": 240,
+            "availableTimeMin": 120,
+            "isLateNight": False,
+        })
+        self.assertIn(strict["chosenStrategy"], ["Strict Strategy", "Deep Focus Strategy"])
+        self.assertIn("E", strict["selectedActions"])
+
+        late = run_aostar({
+            "strictnessLevel": 2,
+            "pendingTaskCount": 3,
+            "mandatoryPending": 2,
+            "isLateNight": True,
+        })
+        self.assertEqual(late["chosenStrategy"], "Late-Night Sleep Guard")
+        self.assertIn("I", late["selectedActions"])
+
+    def test_astar_applies_historical_feedback_without_breaking_constraints(self):
+        payload = {
+            "currentTimeMin": 540,
+            "sleepStartMin": 1380,
+            "fixedCommitments": [],
+            "tasks": [
+                {
+                    "id": "long1",
+                    "title": "Deep OS Lab Implementation",
+                    "category": "coding",
+                    "priority": "MEDIUM",
+                    "taskNature": "MANDATORY",
+                    "estimatedMinutes": 90,
+                    "deadlineMin": 1200,
+                },
+                {
+                    "id": "delayed1",
+                    "title": "Database Indexing Notes",
+                    "category": "study",
+                    "priority": "MEDIUM",
+                    "taskNature": "MANDATORY",
+                    "estimatedMinutes": 35,
+                    "deadlineMin": 900,
+                },
+            ],
+            "historicalFeedback": {
+                "maxBlockMinutes": 45,
+                "delayedTaskIds": ["delayed1"],
+                "recommendSplitTaskIds": ["long1"],
+                "preferredCategoryWindows": {"study": "morning"},
+            },
+        }
+        res = run_astar(payload)
+        self.assertTrue(res["feasible"])
+        self.assertLessEqual(res["suggestedSessionMin"], 45)
+        self.assertTrue(any("splitting" in w.lower() for w in res["deadlineWarnings"]))
+        self.assertGreaterEqual(len(res["feedbackApplied"]), 1)
+        # Delayed mandatory task gets scheduled first
+        self.assertEqual(res["recommendedTaskId"], "delayed1")
+
+    def test_aostar_uses_feedback_with_threshold_and_preserves_level4(self):
+        # Under Level 4 deep focus, even high blocking override rate must preserve user strictness constraint
+        deep_focus = run_aostar({
+            "strictnessLevel": 4,
+            "pendingTaskCount": 3,
+            "mandatoryPending": 3,
+            "isLateNight": False,
+            "historicalFeedback": {
+                "minSampleThreshold": 3,
+                "blockingOverrideRate": 0.9,
+                "blockingSamples": 8,
+                "quotePlusFocusConversionRate": 0.75,
+                "quoteFocusSamples": 6,
+            },
+        })
+        self.assertEqual(deep_focus["chosenStrategy"], "Deep Focus Strategy")
+        self.assertIn("E", deep_focus["selectedActions"])
+
+        # Below sample threshold, weak evidence must not force feedback notes
+        below_thresh = run_aostar({
+            "strictnessLevel": 2,
+            "pendingTaskCount": 2,
+            "mandatoryPending": 2,
+            "isLateNight": False,
+            "historicalFeedback": {
+                "minSampleThreshold": 3,
+                "blockingOverrideRate": 1.0,
+                "blockingSamples": 1,
+                "quotePlusFocusConversionRate": 1.0,
+                "quoteFocusSamples": 1,
+            },
+        })
+        self.assertEqual(below_thresh["feedbackApplied"], [])
+
+        # Above threshold in moderate mode: blocking friction adjusts when override rate is high
+        above_thresh = run_aostar({
+            "strictnessLevel": 3,
+            "pendingTaskCount": 3,
+            "mandatoryPending": 2,
+            "isLateNight": False,
+            "historicalFeedback": {
+                "minSampleThreshold": 3,
+                "blockingOverrideRate": 0.85,
+                "blockingSamples": 10,
+                "quotePlusFocusConversionRate": 0.8,
+                "quoteFocusSamples": 8,
+            },
+        })
+        self.assertGreaterEqual(len(above_thresh["feedbackApplied"]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

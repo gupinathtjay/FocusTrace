@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>FocusTrace Guard</title>
+  <style>
+    body { font-family: system-ui, sans-serif; width: 280px; background: #080B12; color: #F9FAFB; padding: 14px; margin: 0; }
+    label { display: block; font-size: 11px; color: #9CA3AF; margin-top: 8px; }
+    input { width: 100%; box-sizing: border-box; margin-top: 4px; padding: 6px 8px; border-radius: 6px; border: 1px solid #374151; background: #111827; color: #fff; font-size: 12px; }
+    button { margin-top: 12px; width: 100%; padding: 8px; border: 0; border-radius: 6px; background: #3B82F6; color: #fff; font-weight: 600; cursor: pointer; }
+    #status { margin-top: 8px; font-size: 11px; color: #10B981; }
+  </style>
+</head>
+<body>
+  <h3 style="margin:0 0 6px 0;font-size:15px;">FocusTrace Browser Guard</h3>
+  <label>Backend API Base</label>
+  <input id="apiBase" value="http://localhost:3000/api" />
+  <label>Session Bearer Token</label>
+  <input id="authToken" type="password" placeholder="Paste FocusTrace token" />
+  <button id="saveBtn">Connect Extension</button>
+  <div id="status"></div>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,477 @@
+export type NavSection =
+  | 'dashboard'
+  | 'activity'
+  | 'applications'
+  | 'websites'
+  | 'routine'
+  | 'tasks'
+  | 'study'
+  | 'astar'
+  | 'aostar'
+  | 'assistant'
+  | 'discipline'
+  | 'effectiveness'
+  | 'reports'
+  | 'notifications'
+  | 'devices'
+  | 'settings'
+  | 'admin';
+
+export interface UserProfile {
+  id: string;
+  userId: string;
+  displayName: string;
+  photoUrl: string | null;
+  bio: string | null;
+  careerGoal: string;
+  dailyStudyGoalM: number;
+  dailyWorkGoalM: number;
+  socialLimitM: number;
+  targetSleepH: number;
+}
+
+export interface UserSettings {
+  id: string;
+  userId: string;
+  timezone: string;
+  language: 'en' | 'bn';
+  monitoringPaused: boolean;
+  consentGranted: boolean;
+  theme: string;
+  activeDashboardTab: string;
+  selectedTaskId: string | null;
+  sleepWindowStart: string;
+  wakeWindowTarget: string;
+  notifyOnReminder: boolean;
+  notifyOnIntervention: boolean;
+  observationWindowMin?: number;
+  deleteAnalyticsWithActivity?: boolean;
+}
+
+export interface UserInterventionSettings {
+  id: string;
+  userId: string;
+  strictnessLevel: 1 | 2 | 3 | 4;
+  enabled: boolean;
+  interveneOnMandatoryOnly: boolean;
+  snoozeDurationMin: number;
+  blockDurationMin: number;
+  allowEmergencyOverride: boolean;
+  debounceWindowSec: number;
+  distractingApps: string;
+  distractingWebsites: string;
+  preferredQuoteLang: 'en' | 'bn';
+}
+
+export interface FocusTraceUser {
+  id: string;
+  email: string;
+  role: 'USER' | 'ADMIN';
+  status: string;
+  isDemoAccount: boolean;
+  profile: UserProfile | null;
+  settings: UserSettings | null;
+  interventionSettings: UserInterventionSettings | null;
+}
+
+export interface TaskItem {
+  id: string;
+  title: string;
+  description: string | null;
+  category: 'daily' | 'study' | 'programming' | 'assignment' | 'work';
+  taskNature: 'MANDATORY' | 'OPTIONAL' | 'HABIT' | 'CAREER_GOAL';
+  priority: 'HIGH' | 'MEDIUM' | 'LOW';
+  status: 'PENDING' | 'IN_PROGRESS' | 'COMPLETED';
+  estimatedMinutes: number;
+  completedMinutes: number;
+  deadline: string | null;
+  scheduledDate: string;
+  prerequisiteTaskId: string | null;
+  completedAt: string | null;
+  sourceDevice: string | null;
+  createdAt: string;
+}
+
+export interface TaskMetrics {
+  totalTasks: number;
+  completedTasks: number;
+  pendingTasks: number;
+  overdueTasks: number;
+  mandatoryTotal: number;
+  mandatoryPending: number;
+  optionalPending: number;
+  completionPercentage: number;
+  remainingWorkMinutes: number;
+  mandatoryRemainingMinutes: number;
+  closestDeadlineTask: { id: string; title: string; deadline: string; minutesUntil: number } | null;
+  feasibleInRemainingDay: boolean;
+}
+
+export interface DisciplineResult {
+  dateKey: string;
+  disciplineScore: number;
+  productivityScore: number;
+  distractionControlScore: number;
+  sleepConsistencyScore: number;
+  wakeupDisciplineScore: number;
+  contributions: {
+    productivity: number;
+    distractionControl: number;
+    sleepConsistency: number;
+    wakeupDiscipline: number;
+  };
+  missingDataFlags: string[];
+  policyNote: string;
+}
+
+export interface DeviceRecord {
+  id: string;
+  name: string;
+  deviceType: 'WEB' | 'WINDOWS' | 'ANDROID' | 'CHROMIUM_EXTENSION';
+  os: string;
+  browserOrVersion: string | null;
+  status: 'CONNECTED' | 'DISCONNECTED';
+  monitoringEnabled: boolean;
+  permissionsJson: string;
+  lastSyncAt: string;
+  lastActivityText: string | null;
+  registeredAt: string;
+  sessions?: Array<{ id: string; active: boolean; startedAt: string }>;
+}
+
+export interface ApplicationItem {
+  id: string;
+  name: string;
+  categorySlug: 'productive' | 'entertainment' | 'communication' | 'utility';
+  isDistracting: boolean;
+  dailyLimitMin: number | null;
+  totalMinutes: number;
+  launchCount: number;
+  lastUsedAt: string | null;
+}
+
+export interface DailyRoutineItem {
+  id: string;
+  dateKey: string;
+  scheduledAlarmTime: string | null;
+  actualWakeTime: string | null;
+  snoozeCount: number;
+  firstPhoneUsageDelayMin: number | null;
+  sleepDurationMin: number | null;
+  dataOrigin: 'MANUAL' | 'AUTO_ANDROID';
+  notes: string | null;
+}
+
+export interface AStarResultPayload {
+  algorithm: string;
+  feasible: boolean;
+  recommendedTaskId: string | null;
+  recommendedTaskTitle: string | null;
+  recommendedSequence: Array<{
+    taskId: string;
+    title: string;
+    category: string;
+    priority: string;
+    taskNature: string;
+    durationMin: number;
+    startTime: string;
+    endTime: string;
+    stepCost: number;
+  }>;
+  scheduledSlots: Array<{
+    taskId: string;
+    title: string;
+    category: string;
+    priority: string;
+    taskNature: string;
+    durationMin: number;
+    startTime: string;
+    endTime: string;
+    stepCost: number;
+  }>;
+  deferredTasks: Array<{
+    taskId: string;
+    title: string;
+    priority: string;
+    taskNature: string;
+    durationMin: number;
+    reason: string;
+  }>;
+  estimatedCompletionMin: number;
+  totalWorkloadMin: number;
+  availableMinutes: number;
+  suggestedSessionMin: number;
+  deadlineWarnings: string[];
+  conflicts: Array<Record<string, unknown>>;
+  alternativeSchedule: { todayBlocks: unknown[]; rescheduledTomorrow: unknown[] } | null;
+  gCost: number;
+  hCost: number;
+  fCost: number;
+  nodesExpanded: number;
+  explanation: string;
+}
+
+export interface AOStarResultPayload {
+  algorithm: string;
+  rootNode: string;
+  chosenStrategy: string;
+  selectedActions: string[];
+  actionDetails: Array<{ code: string; name: string; baseCost: number; baseBenefit: number }>;
+  solutionGraph: {
+    nodes: Array<{ id: string; label: string; type: string; cost: number; actionCode: string | null }>;
+    edges: Array<{ from: string; to: string; connector: string; arcCost: number }>;
+  };
+  alternatives: Array<{
+    branchId: string;
+    strategyName: string;
+    targetNode: string;
+    totalCost: number;
+    selected: boolean;
+  }>;
+  totalCost: number;
+  netUtility: number;
+  iterations: number;
+  solved: boolean;
+  explanation: string;
+}
+
+export interface InterventionPayload {
+  intervene: boolean;
+  blocked?: boolean;
+  blockedUntil?: string | null;
+  reason?: string;
+  interventionId?: string;
+  appName: string;
+  sourcePlatform?: string;
+  currentTime: string;
+  timezone?: string;
+  timeframe: string;
+  strictnessLevel?: number;
+  snoozeDurationMin?: number;
+  blockDurationMin?: number;
+  allowEmergencyOverride?: boolean;
+  metrics?: TaskMetrics;
+  recommendedTask?: {
+    id: string;
+    title: string;
+    category: string;
+    priority: string;
+    taskNature: string;
+    estimatedMinutes: number;
+    remainingMinutes: number;
+    deadline: string | null;
+  } | null;
+  quote?: {
+    id: string;
+    code: string;
+    text: string;
+    textEn: string;
+    textBn: string;
+    category: string;
+    categorySlug: string;
+    timeframe: string;
+    intensity: number;
+    language: string;
+  } | null;
+  astar?: AStarResultPayload;
+  aostar?: AOStarResultPayload;
+}
+
+export interface FocusSessionItem {
+  id: string;
+  taskId: string | null;
+  interventionId: string | null;
+  title: string;
+  plannedDurationMin: number;
+  actualDurationSec: number;
+  status: 'RUNNING' | 'PAUSED' | 'COMPLETED' | 'ABANDONED';
+  startedAt: string;
+  endedAt: string | null;
+  task?: { id: string; title: string; priority: string } | null;
+}
+
+export type ConfidenceLevel = 'INSUFFICIENT' | 'LOW' | 'MODERATE' | 'HIGH';
+
+export interface InterventionAggregateStats {
+  totalValidInterventions: number;
+  eligibleInterventions: number;
+  responseActions: number;
+  focusConversions: number;
+  taskCompletions: number;
+  dismissals: number;
+  continuedDistractions: number;
+  measuredReturnsCount: number;
+  totalReturnToFocusSec: number;
+  responseRate: number | null;
+  focusConversionRate: number | null;
+  taskCompletionRate: number | null;
+  dismissalRate: number | null;
+  distractionContinueRate: number | null;
+  avgReturnToFocusSec: number | null;
+  confidence: ConfidenceLevel;
+}
+
+export interface InterventionAnalyticsPayload {
+  filtersApplied: {
+    range: 'today' | '7d' | '30d' | '90d' | 'custom';
+    startDate: string | null;
+    endDate: string | null;
+    appName: string;
+    quoteCategory: string;
+    strictnessLevel: number | null;
+    deviceId: string;
+    periodLabel: string;
+  };
+  filterOptions: {
+    apps: string[];
+    quoteCategories: string[];
+    devices: Array<{ id: string; label: string }>;
+    strictnessLevels: number[];
+  };
+  methodologyNote: string;
+  overview: InterventionAggregateStats & {
+    totalInterventions: number;
+    outcomeDistribution: Array<{ category: string; count: number; percentage: number | null }>;
+  };
+  trends: {
+    daily: Array<InterventionAggregateStats & { dateKey: string; totalInterventions: number }>;
+    weekly: Array<
+      InterventionAggregateStats & {
+        weekKey: string;
+        startDate: string;
+        endDate: string;
+        totalInterventions: number;
+      }
+    >;
+    monthly: Array<InterventionAggregateStats & { monthKey: string; totalInterventions: number }>;
+  };
+  quotations: {
+    quotes: Array<{
+      quoteId: string;
+      quoteCode: string;
+      quoteText: string;
+      categorySlug: string;
+      timeframe: string;
+      displaysCount: number;
+      focusStartsCount: number;
+      taskCompletionsCount: number;
+      returnCount: number;
+      dismissalsCount: number;
+      continuedDistractionCount: number;
+      avgReturnToFocusSec: number | null;
+      effectivenessRate: number | null;
+      confidenceLevel: ConfidenceLevel;
+    }>;
+    byCategory: Array<{
+      categorySlug: string;
+      displaysCount: number;
+      focusConversionRate: number | null;
+      taskCompletionRate: number | null;
+      effectivenessRate: number | null;
+      confidence: ConfidenceLevel;
+    }>;
+    byTimeframe: Array<{
+      period: string;
+      displaysCount: number;
+      focusConversionRate: number | null;
+      taskCompletionRate: number | null;
+      effectivenessRate: number | null;
+      confidence: ConfidenceLevel;
+    }>;
+    topEffective: InterventionAnalyticsPayload['quotations']['quotes'];
+    leastEffective: InterventionAnalyticsPayload['quotations']['quotes'];
+    minSampleThreshold: number;
+  };
+  timeframes: {
+    periods: Array<{
+      period: string;
+      totalInterventions: number;
+      focusConversionRate: number | null;
+      taskCompletionRate: number | null;
+      dismissalRate: number | null;
+      successRate: number | null;
+      avgReturnToFocusSec: number | null;
+      avgTaskInitiationSec: number | null;
+      confidence: ConfidenceLevel;
+    }>;
+    mostSuccessfulPeriod: string | null;
+    mostCommonDistractionPeriod: string | null;
+    highestDismissalPeriod: string | null;
+    highestFocusConversionPeriod: string | null;
+    distractionHeatmap: Array<{
+      day: string;
+      morning: number;
+      afternoon: number;
+      evening: number;
+      night: number;
+      late_night: number;
+    }>;
+  };
+  strategies: {
+    levels: Array<
+      InterventionAggregateStats & {
+        strictnessLevel: number;
+        label: string;
+        interventionsCount: number;
+        successRate: number | null;
+      }
+    >;
+    aostarStrategies: Array<
+      InterventionAggregateStats & {
+        strategyName: string;
+        strictnessLevel: number;
+        interventionsCount: number;
+        successRate: number | null;
+      }
+    >;
+    recommendedLevelSummary: string;
+  };
+  astarEffectiveness: {
+    totalRecommendations: number;
+    completedCount: number;
+    focusStartedCount: number;
+    completionRate: number | null;
+    focusStartRate: number | null;
+    confidence: ConfidenceLevel;
+    taskBreakdown: Array<{ taskId: string; title: string; attempts: number; completed: number }>;
+    recentFeedbackRecords: Array<{
+      id: string;
+      algorithm: string;
+      parameterKey: string;
+      adjustmentSummary: string;
+      evidenceSampleSize: number;
+      confidence: ConfidenceLevel;
+      recordedAt: string;
+    }>;
+  };
+  insights: Array<{
+    insightKey: string;
+    category: string;
+    message: string;
+    sampleSize: number;
+    periodLabel: string;
+    confidence: ConfidenceLevel;
+  }>;
+  recentEvents: Array<{
+    id: string;
+    appName: string;
+    deviceLabel: string;
+    sourcePlatform: string;
+    dateKey: string;
+    timeOfDay: string;
+    strictnessLevel: number;
+    quoteText: string | null;
+    quoteCategory: string | null;
+    aostarStrategy: string | null;
+    recommendedTaskTitle: string | null;
+    outcomeCategory: string;
+    userResponse: string | null;
+    returnToFocusSec: number | null;
+    triggeredAt: string;
+  }>;
+  settings: {
+    observationWindowMin: number;
+    deleteAnalyticsWithActivity: boolean;
+  };
+}
+

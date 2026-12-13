@@ -1,0 +1,579 @@
+import { useState } from 'react';
+import { Calendar, CheckCircle2, Pause, Play, Plus, Square, Trash2 } from 'lucide-react';
+import { EmptyState, Panel } from '../components/common/States';
+import type { FocusSessionItem, TaskItem, TaskMetrics } from '../types/focustrace';
+import { formatMinutesHuman } from '../utils/calculations';
+
+export function TaskManagerPage({
+  tasks,
+  metrics,
+  onCreateTask,
+  onToggleTask,
+  onUpdateTask,
+  onDeleteTask,
+}: {
+  tasks: TaskItem[];
+  metrics: TaskMetrics | null;
+  onCreateTask: (payload: {
+    title: string;
+    description?: string;
+    category: TaskItem['category'];
+    taskNature: TaskItem['taskNature'];
+    priority: TaskItem['priority'];
+    estimatedMinutes: number;
+    deadline?: string | null;
+    scheduledDate?: string;
+  }) => Promise<void>;
+  onToggleTask: (task: TaskItem) => Promise<void>;
+  onUpdateTask: (id: string, patch: Partial<TaskItem>) => Promise<void>;
+  onDeleteTask: (id: string) => Promise<void>;
+}) {
+  const [filter, setFilter] = useState<'today' | 'upcoming' | 'completed' | 'overdue' | 'calendar'>('today');
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [category, setCategory] = useState<TaskItem['category']>('study');
+  const [taskNature, setTaskNature] = useState<TaskItem['taskNature']>('MANDATORY');
+  const [priority, setPriority] = useState<TaskItem['priority']>('HIGH');
+  const [estimatedMinutes, setEstimatedMinutes] = useState(45);
+  const [deadlineTime, setDeadlineTime] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const todayKey = new Date().toISOString().slice(0, 10);
+  const nowMs = Date.now();
+
+  const filteredTasks = tasks.filter((t) => {
+    if (filter === 'completed') return t.status === 'COMPLETED';
+    if (filter === 'overdue') {
+      return (
+        t.status !== 'COMPLETED' &&
+        t.taskNature !== 'OPTIONAL' &&
+        t.deadline &&
+        new Date(t.deadline).getTime() < nowMs
+      );
+    }
+    if (filter === 'upcoming') return t.scheduledDate > todayKey && t.status !== 'COMPLETED';
+    if (filter === 'today') return t.scheduledDate <= todayKey || t.status !== 'COMPLETED';
+    return true;
+  });
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim()) return;
+    setSubmitting(true);
+    try {
+      let deadlineIso: string | null = null;
+      if (deadlineTime) {
+        const dt = new Date(`${todayKey}T${deadlineTime}:00`);
+        if (!Number.isNaN(dt.getTime())) deadlineIso = dt.toISOString();
+      }
+      await onCreateTask({
+        title: title.trim(),
+        description: description.trim() || undefined,
+        category,
+        taskNature,
+        priority,
+        estimatedMinutes,
+        deadline: deadlineIso,
+      });
+      setTitle('');
+      setDescription('');
+      setDeadlineTime('');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Task Statistics Header */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+        <div className="rounded-xl border border-slate-800/90 bg-[#111827] p-4">
+          <div className="text-xs text-[#9CA3AF]">Total Scheduled</div>
+          <div className="mt-1 font-mono text-2xl font-bold text-white tabular-nums">
+            {metrics?.totalTasks ?? tasks.length}
+          </div>
+        </div>
+        <div className="rounded-xl border border-slate-800/90 bg-[#111827] p-4">
+          <div className="text-xs text-[#9CA3AF]">Completed</div>
+          <div className="mt-1 font-mono text-2xl font-bold text-[#10B981] tabular-nums">
+            {metrics?.completedTasks ?? 0} ({metrics?.completionPercentage ?? 0}%)
+          </div>
+        </div>
+        <div className="rounded-xl border border-slate-800/90 bg-[#111827] p-4">
+          <div className="text-xs text-[#9CA3AF]">Mandatory Pending</div>
+          <div className="mt-1 font-mono text-2xl font-bold text-[#F59E0B] tabular-nums">
+            {metrics?.mandatoryPending ?? 0}
+          </div>
+        </div>
+        <div className="rounded-xl border border-slate-800/90 bg-[#111827] p-4">
+          <div className="text-xs text-[#9CA3AF]">Remaining Work</div>
+          <div className="mt-1 font-mono text-2xl font-bold text-white tabular-nums">
+            {formatMinutesHuman(metrics?.remainingWorkMinutes ?? 0)}
+          </div>
+        </div>
+      </div>
+
+      {/* Create Task Form */}
+      <Panel title="Create Synchronized Task" subtitle="Tasks sync immediately to connected PC, Android, and Browser clients">
+        <form onSubmit={handleCreate} className="grid grid-cols-1 md:grid-cols-12 gap-3">
+          <div className="md:col-span-5">
+            <label htmlFor="task-title" className="block text-xs text-[#9CA3AF] mb-1">
+              Task Title
+            </label>
+            <input
+              id="task-title"
+              type="text"
+              required
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="e.g., Complete COA assignment"
+              className="w-full rounded-lg border border-slate-700 bg-[#080B12] px-3 py-2 text-sm text-white placeholder:text-[#6B7280] focus:border-[#3B82F6] focus:outline-none"
+            />
+          </div>
+
+          <div className="md:col-span-2">
+            <label htmlFor="task-category" className="block text-xs text-[#9CA3AF] mb-1">
+              Category
+            </label>
+            <select
+              id="task-category"
+              value={category}
+              onChange={(e) => setCategory(e.target.value as TaskItem['category'])}
+              className="w-full rounded-lg border border-slate-700 bg-[#080B12] px-3 py-2 text-sm text-white focus:border-[#3B82F6] focus:outline-none"
+            >
+              <option value="study">Study</option>
+              <option value="programming">Programming</option>
+              <option value="assignment">Assignment</option>
+              <option value="work">Work</option>
+              <option value="daily">Daily</option>
+            </select>
+          </div>
+
+          <div className="md:col-span-2">
+            <label htmlFor="task-nature" className="block text-xs text-[#9CA3AF] mb-1">
+              Classification
+            </label>
+            <select
+              id="task-nature"
+              value={taskNature}
+              onChange={(e) => setTaskNature(e.target.value as TaskItem['taskNature'])}
+              className="w-full rounded-lg border border-slate-700 bg-[#080B12] px-3 py-2 text-sm text-white focus:border-[#3B82F6] focus:outline-none"
+            >
+              <option value="MANDATORY">Mandatory</option>
+              <option value="OPTIONAL">Optional</option>
+              <option value="HABIT">Habit</option>
+              <option value="CAREER_GOAL">Career Goal</option>
+            </select>
+          </div>
+
+          <div className="md:col-span-1">
+            <label htmlFor="task-priority" className="block text-xs text-[#9CA3AF] mb-1">
+              Priority
+            </label>
+            <select
+              id="task-priority"
+              value={priority}
+              onChange={(e) => setPriority(e.target.value as TaskItem['priority'])}
+              className="w-full rounded-lg border border-slate-700 bg-[#080B12] px-2 py-2 text-sm text-white focus:border-[#3B82F6] focus:outline-none"
+            >
+              <option value="HIGH">High</option>
+              <option value="MEDIUM">Med</option>
+              <option value="LOW">Low</option>
+            </select>
+          </div>
+
+          <div className="md:col-span-2">
+            <label htmlFor="task-est" className="block text-xs text-[#9CA3AF] mb-1">
+              Duration (min)
+            </label>
+            <input
+              id="task-est"
+              type="number"
+              min={5}
+              max={480}
+              value={estimatedMinutes}
+              onChange={(e) => setEstimatedMinutes(Number(e.target.value) || 30)}
+              className="w-full rounded-lg border border-slate-700 bg-[#080B12] px-3 py-2 font-mono text-sm text-white focus:border-[#3B82F6] focus:outline-none"
+            />
+          </div>
+
+          <div className="md:col-span-7">
+            <label htmlFor="task-desc" className="block text-xs text-[#9CA3AF] mb-1">
+              Notes (optional)
+            </label>
+            <input
+              id="task-desc"
+              type="text"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Deliverables or chapters..."
+              className="w-full rounded-lg border border-slate-700 bg-[#080B12] px-3 py-2 text-sm text-white placeholder:text-[#6B7280] focus:border-[#3B82F6] focus:outline-none"
+            />
+          </div>
+
+          <div className="md:col-span-3">
+            <label htmlFor="task-deadline" className="block text-xs text-[#9CA3AF] mb-1">
+              Today Deadline (optional)
+            </label>
+            <input
+              id="task-deadline"
+              type="time"
+              value={deadlineTime}
+              onChange={(e) => setDeadlineTime(e.target.value)}
+              className="w-full rounded-lg border border-slate-700 bg-[#080B12] px-3 py-2 font-mono text-sm text-white focus:border-[#3B82F6] focus:outline-none"
+            />
+          </div>
+
+          <div className="md:col-span-2 flex items-end">
+            <button
+              type="submit"
+              disabled={submitting}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#3B82F6] px-4 py-2 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-50 whitespace-nowrap"
+            >
+              <Plus className="h-4 w-4" />
+              <span>Add Task</span>
+            </button>
+          </div>
+        </form>
+      </Panel>
+
+      {/* Filter Tabs */}
+      <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-[#111827] p-1 border border-slate-800/80 w-fit">
+        {(['today', 'upcoming', 'completed', 'overdue', 'calendar'] as const).map((tab) => (
+          <button
+            key={tab}
+            type="button"
+            onClick={() => setFilter(tab)}
+            className={`rounded-md px-3.5 py-1.5 text-xs font-medium capitalize transition-colors whitespace-nowrap ${
+              filter === tab
+                ? 'bg-[#3B82F6] text-white'
+                : 'text-[#9CA3AF] hover:text-white'
+            }`}
+          >
+            {tab}
+          </button>
+        ))}
+      </div>
+
+      {/* Task List or Calendar Breakdown */}
+      {filter === 'calendar' ? (
+        <Panel title="Scheduled Dates Overview" subtitle="Tasks grouped by scheduled calendar date">
+          {tasks.length === 0 ? (
+            <EmptyState title="No scheduled tasks" description="Add your first task above to populate the calendar." />
+          ) : (
+            <div className="space-y-4">
+              {Array.from(new Set(tasks.map((t) => t.scheduledDate)))
+                .sort()
+                .map((dateStr) => (
+                  <div key={dateStr} className="border-b border-slate-800/80 pb-3 last:border-0">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-white mb-2">
+                      <Calendar className="h-4 w-4 text-[#3B82F6]" />
+                      <span className="font-mono">{dateStr}</span>
+                    </div>
+                    <ul className="space-y-1.5 pl-6 text-sm">
+                      {tasks
+                        .filter((t) => t.scheduledDate === dateStr)
+                        .map((t) => (
+                          <li key={t.id} className="flex items-center justify-between text-[#D1D5DB]">
+                            <span className={t.status === 'COMPLETED' ? 'line-through text-[#6B7280]' : ''}>
+                              {t.title}
+                            </span>
+                            <span className="font-mono text-xs text-[#9CA3AF]">
+                              {t.priority} · {t.estimatedMinutes}m
+                            </span>
+                          </li>
+                        ))}
+                    </ul>
+                  </div>
+                ))}
+            </div>
+          )}
+        </Panel>
+      ) : filteredTasks.length === 0 ? (
+        <EmptyState
+          title={`No ${filter} tasks`}
+          description="Create a task above or switch tabs to inspect other tasks."
+        />
+      ) : (
+        <Panel title="Task Queue" subtitle={`${filteredTasks.length} task(s) shown`}>
+          <ul className="divide-y divide-slate-800/80">
+            {filteredTasks.map((task) => {
+              const isDone = task.status === 'COMPLETED';
+              return (
+                <li key={task.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                  <div className="flex items-start gap-3 min-w-0 flex-1">
+                    <button
+                      type="button"
+                      onClick={() => onToggleTask(task)}
+                      aria-label={isDone ? `Reopen ${task.title}` : `Complete ${task.title}`}
+                      className="mt-0.5 shrink-0"
+                    >
+                      <CheckCircle2
+                        className={`h-5 w-5 transition-colors ${
+                          isDone ? 'text-[#10B981]' : 'text-[#4B5563] hover:text-[#10B981]'
+                        }`}
+                      />
+                    </button>
+                    <div className="min-w-0">
+                      <div
+                        className={`text-sm font-medium ${
+                          isDone ? 'line-through text-[#6B7280]' : 'text-[#F9FAFB]'
+                        }`}
+                      >
+                        {task.title}
+                      </div>
+                      {task.description && (
+                        <p className="mt-0.5 text-xs text-[#9CA3AF]">{task.description}</p>
+                      )}
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#9CA3AF] font-mono">
+                        <span className={task.priority === 'HIGH' ? 'text-[#F59E0B]' : ''}>
+                          {task.priority}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>{task.taskNature}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{task.category}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {task.completedMinutes}/{task.estimatedMinutes}m
+                        </span>
+                        {task.deadline && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>
+                              Due{' '}
+                              {new Date(task.deadline).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    {!isDone && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateTask(task.id, {
+                            completedMinutes: Math.min(task.estimatedMinutes, task.completedMinutes + 15),
+                          })
+                        }
+                        className="rounded-md border border-slate-700 px-2.5 py-1 font-mono text-xs text-[#D1D5DB] hover:border-[#3B82F6] whitespace-nowrap"
+                      >
+                        +15m
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onDeleteTask(task.id)}
+                      aria-label={`Delete ${task.title}`}
+                      className="rounded-md p-1.5 text-[#9CA3AF] hover:bg-red-500/10 hover:text-red-400"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </Panel>
+      )}
+    </div>
+  );
+}
+
+export function StudyPlannerPage({
+  tasks,
+  sessions,
+  activeSession,
+  remainingSec,
+  onStartFocus,
+  onPauseResumeFocus,
+  onCompleteFocus,
+}: {
+  tasks: TaskItem[];
+  sessions: FocusSessionItem[];
+  activeSession: FocusSessionItem | null;
+  remainingSec: number;
+  onStartFocus: (taskId: string | null, title: string, durationMin: number) => Promise<void>;
+  onPauseResumeFocus: (session: FocusSessionItem) => Promise<void>;
+  onCompleteFocus: (session: FocusSessionItem, completeTask: boolean) => Promise<void>;
+}) {
+  const pendingTasks = tasks.filter((t) => t.status !== 'COMPLETED');
+  const [selectedTaskId, setSelectedTaskId] = useState<string>(pendingTasks[0]?.id || '');
+  const [customMin, setCustomMin] = useState<number>(25);
+
+  const mins = Math.floor(remainingSec / 60);
+  const secs = remainingSec % 60;
+
+  return (
+    <div className="space-y-6">
+      <Panel
+        title="Focused Study & Deep Work Session"
+        subtitle="Synchronized across devices; completed sessions log productive minutes and update your Discipline Score"
+      >
+        {activeSession ? (
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 rounded-xl border border-slate-800 bg-[#080B12] p-6">
+            <div>
+              <div className="text-xs font-mono text-[#10B981]">
+                {activeSession.status} · Planned {activeSession.plannedDurationMin}m
+              </div>
+              <h3 className="mt-1 text-xl font-bold text-white">{activeSession.title}</h3>
+              <div className="mt-3 font-mono text-5xl font-bold tracking-tight text-[#F9FAFB] tabular-nums">
+                {String(mins).padStart(2, '0')}:{String(secs).padStart(2, '0')}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-3">
+              <button
+                type="button"
+                onClick={() => onPauseResumeFocus(activeSession)}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-700 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-800"
+              >
+                {activeSession.status === 'PAUSED' ? (
+                  <>
+                    <Play className="h-4 w-4 text-[#10B981]" />
+                    <span>Resume</span>
+                  </>
+                ) : (
+                  <>
+                    <Pause className="h-4 w-4 text-[#F59E0B]" />
+                    <span>Pause</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onCompleteFocus(activeSession, Boolean(activeSession.taskId))}
+                className="inline-flex items-center gap-2 rounded-lg bg-[#10B981] px-4 py-2.5 text-sm font-medium text-slate-950 hover:bg-emerald-400"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                <span>Complete Session</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onCompleteFocus(activeSession, false)}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-700 px-4 py-2.5 text-sm text-[#9CA3AF] hover:text-white"
+              >
+                <Square className="h-4 w-4" />
+                <span>Stop</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label htmlFor="focus-task-select" className="block text-xs text-[#9CA3AF] mb-1">
+                  Target Task
+                </label>
+                <select
+                  id="focus-task-select"
+                  value={selectedTaskId}
+                  onChange={(e) => setSelectedTaskId(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-[#080B12] px-3 py-2 text-sm text-white"
+                >
+                  <option value="">General Deep Study Block</option>
+                  {pendingTasks.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.title} ({t.priority} · {t.estimatedMinutes}m)
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="focus-custom-min" className="block text-xs text-[#9CA3AF] mb-1">
+                  Duration (minutes)
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  {[15, 25, 45, 60].map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setCustomMin(m)}
+                      className={`rounded-lg px-3 py-2 font-mono text-xs tabular-nums ${
+                        customMin === m
+                          ? 'bg-[#3B82F6] text-white'
+                          : 'border border-slate-700 text-[#9CA3AF] hover:text-white'
+                      }`}
+                    >
+                      {m}m
+                    </button>
+                  ))}
+                  <input
+                    id="focus-custom-min"
+                    type="number"
+                    min={5}
+                    max={180}
+                    value={customMin}
+                    onChange={(e) => setCustomMin(Math.max(5, Number(e.target.value) || 25))}
+                    className="w-20 rounded-lg border border-slate-700 bg-[#080B12] px-2.5 py-2 font-mono text-xs text-white"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                const chosen = pendingTasks.find((t) => t.id === selectedTaskId);
+                onStartFocus(
+                  chosen?.id ?? null,
+                  chosen?.title || 'Focused Study Session',
+                  customMin
+                );
+              }}
+              className="inline-flex items-center gap-2 rounded-lg bg-[#3B82F6] px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-500"
+            >
+              <Play className="h-4 w-4" />
+              <span>Start {customMin}m Focus Session</span>
+            </button>
+          </div>
+        )}
+      </Panel>
+
+      <Panel title="Focus Session History" subtitle="Recorded sessions synchronized across your account">
+        {sessions.length === 0 ? (
+          <EmptyState
+            title="No focus sessions recorded yet"
+            description="Start a focus timer above to log productive deep-work intervals."
+          />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-800 text-xs text-[#9CA3AF]">
+                <tr>
+                  <th className="py-2 pr-4 font-medium">Session</th>
+                  <th className="py-2 pr-4 font-medium">Status</th>
+                  <th className="py-2 pr-4 font-medium text-right">Planned</th>
+                  <th className="py-2 font-medium text-right">Started</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/70">
+                {sessions.slice(0, 15).map((s) => (
+                  <tr key={s.id}>
+                    <td className="py-2.5 pr-4 font-medium text-[#F9FAFB]">{s.title}</td>
+                    <td className="py-2.5 pr-4 font-mono text-xs text-[#9CA3AF]">{s.status}</td>
+                    <td className="py-2.5 pr-4 text-right font-mono tabular-nums text-[#D1D5DB]">
+                      {s.plannedDurationMin}m
+                    </td>
+                    <td className="py-2.5 text-right font-mono text-xs text-[#9CA3AF]">
+                      {new Date(s.startedAt).toLocaleString()}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Panel>
+    </div>
+  );
+}
