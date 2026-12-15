@@ -261,4 +261,108 @@ test('FocusTrace End-to-End Integration & Acceptance Suite', async (t) => {
     assert.equal(dup.status, 200);
     assert.equal(dup.data.deduplicated, true);
   });
+
+  await t.test('Test H: Automatic dynamic A* recomputation on task create, duration edit, and delete', async () => {
+    const createRes = await jsonFetch<{ task: { id: string; estimatedMinutes: number } }>('/api/tasks', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({
+        title: 'Custom 37m Study Sprint',
+        category: 'study',
+        priority: 'HIGH',
+        taskNature: 'MANDATORY',
+        estimatedMinutes: 37,
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const taskId = createRes.data.task.id;
+
+    // Without manually calling /api/astar/optimize, /api/astar/latest should already reflect the 37m task
+    const latestAfterCreate = await jsonFetch<{ latest: { recommendedSequence: Array<{ taskId: string; durationMin: number }>; totalWorkloadMin: number } }>('/api/astar/latest', {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    assert.equal(latestAfterCreate.status, 200);
+    assert.ok(latestAfterCreate.data.latest);
+    const slotAfterCreate = latestAfterCreate.data.latest.recommendedSequence.find((s) => s.taskId === taskId);
+    assert.ok(slotAfterCreate, 'Task should appear in A* sequence automatically after creation');
+    assert.equal(slotAfterCreate.durationMin, 37);
+
+    // Edit task duration to 95m -> A* latest updates automatically
+    const patchRes = await jsonFetch<{ task: { id: string; estimatedMinutes: number } }>(`/api/tasks/${taskId}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({ estimatedMinutes: 95 }),
+    });
+    assert.equal(patchRes.status, 200);
+    assert.equal(patchRes.data.task.estimatedMinutes, 95);
+
+    const latestAfterEdit = await jsonFetch<{ latest: { recommendedSequence: Array<{ taskId: string; durationMin: number }> } }>('/api/astar/latest', {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    const slotAfterEdit = latestAfterEdit.data.latest.recommendedSequence.find((s) => s.taskId === taskId);
+    assert.ok(slotAfterEdit);
+    assert.equal(slotAfterEdit.durationMin, 95);
+
+    // Delete task -> A* latest automatically removes it
+    const delRes = await jsonFetch(`/api/tasks/${taskId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    assert.equal(delRes.status, 200);
+
+    const latestAfterDel = await jsonFetch<{ latest: { recommendedSequence: Array<{ taskId: string }> } }>('/api/astar/latest', {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    assert.equal(
+      latestAfterDel.data.latest.recommendedSequence.some((s) => s.taskId === taskId),
+      false
+    );
+  });
+
+  await t.test('Test I: Custom Focus Session durations (up to 480m) and pause/resume preservation', async () => {
+    const startRes = await jsonFetch<{ session: { id: string; plannedDurationMin: number; status: string } }>('/api/focus-sessions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({
+        title: 'Long 210m Architecture Block',
+        plannedDurationMin: 210,
+      }),
+    });
+    assert.equal(startRes.status, 201);
+    assert.equal(startRes.data.session.plannedDurationMin, 210);
+    const sid = startRes.data.session.id;
+
+    // Pause session with accumulated 120s
+    const pauseRes = await jsonFetch<{ session: { status: string; actualDurationSec: number; pausedAt: string | null } }>(`/api/focus-sessions/${sid}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({ status: 'PAUSED', actualDurationSec: 120 }),
+    });
+    assert.equal(pauseRes.status, 200);
+    assert.equal(pauseRes.data.session.status, 'PAUSED');
+    assert.equal(pauseRes.data.session.actualDurationSec, 120);
+    assert.ok(pauseRes.data.session.pausedAt);
+
+    // Resume session -> preserves actualDurationSec=120 and clears pausedAt
+    const resumeRes = await jsonFetch<{ session: { status: string; actualDurationSec: number; pausedAt: string | null } }>(`/api/focus-sessions/${sid}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({ status: 'RUNNING' }),
+    });
+    assert.equal(resumeRes.status, 200);
+    assert.equal(resumeRes.data.session.status, 'RUNNING');
+    assert.equal(resumeRes.data.session.actualDurationSec, 120);
+    assert.equal(resumeRes.data.session.pausedAt, null);
+
+    // Complete session
+    const completeRes = await jsonFetch<{ session: { status: string; actualDurationSec: number } }>(`/api/focus-sessions/${sid}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({ status: 'COMPLETED', actualDurationSec: 180, completeLinkedTask: false }),
+    });
+    assert.equal(completeRes.status, 200);
+    assert.equal(completeRes.data.session.status, 'COMPLETED');
+    assert.equal(completeRes.data.session.actualDurationSec, 180);
+  });
 });
+

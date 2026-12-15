@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildRedirectCancelledFeedback,
+  classifyEmailAuthError,
   classifyGoogleSignInFailure,
   collectAuthDiagnostics,
   extractFirebaseErrorCode,
@@ -101,3 +102,31 @@ test('collectAuthDiagnostics highlights iframe, storage blocks, and cross-domain
   assert.equal(redirectNotice.tone, 'info');
   assert.match(redirectNotice.suggestion || '', /iframe/i);
 });
+
+test('classifyEmailAuthError maps common Firebase email/password error codes to helpful feedback', () => {
+  const invalidCred = classifyEmailAuthError({ code: 'auth/invalid-credential' }, 'signin');
+  assert.equal(invalidCred.code, 'auth/invalid-credential');
+  assert.match(invalidCred.title, /email or password/i);
+  assert.equal(invalidCred.message.includes('auth/'), false);
+
+  const inUse = classifyEmailAuthError({ code: 'auth/email-already-in-use' }, 'signup');
+  assert.equal(inUse.code, 'auth/email-already-in-use');
+  assert.match(inUse.title, /already exists/i);
+
+  const weak = classifyEmailAuthError({ code: 'auth/weak-password' }, 'signup');
+  assert.equal(weak.code, 'auth/weak-password');
+  assert.match(weak.message, /6 characters/i);
+
+  const invalidEmail = classifyEmailAuthError({ code: 'auth/invalid-email' }, 'reset');
+  assert.equal(invalidEmail.code, 'auth/invalid-email');
+  assert.match(invalidEmail.title, /Invalid email/i);
+
+  const tooMany = classifyEmailAuthError({ code: 'auth/too-many-requests' }, 'signin');
+  assert.equal(tooMany.code, 'auth/too-many-requests');
+  assert.match(tooMany.title, /Too many/i);
+
+  const notAllowed = classifyEmailAuthError({ code: 'auth/operation-not-allowed' }, 'signup');
+  assert.equal(notAllowed.code, 'auth/operation-not-allowed');
+  assert.match(notAllowed.suggestion || '', /Firebase Console/i);
+});
+

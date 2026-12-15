@@ -89,7 +89,7 @@ export function classifyGoogleSignInFailure(
         tone: 'warning',
         title: 'Domain authorization needed',
         message: `Google sign-in is not currently authorized for "${hostname || 'this host'}".`,
-        suggestion: `Add "${hostname || 'this host'}" under Firebase Authentication → Settings → Authorized domains (current authDomain: ${authDomain}), or use Scholar Preview to continue right away.`,
+        suggestion: `Add "${hostname || 'this host'}" under Firebase Authentication → Settings → Authorized domains (current authDomain: ${authDomain}), or sign in with Email & Password.`,
         showRedirectOption: false,
         code,
       },
@@ -151,7 +151,7 @@ export function classifyGoogleSignInFailure(
         title: 'Sign-in was cancelled',
         message: 'The Google sign-in window closed before finishing.',
         suggestion: isEmbeddedIframe
-          ? 'If a browser shield or iframe policy closed the popup automatically, try full-page redirect sign-in or Scholar Preview.'
+          ? 'If a browser shield or iframe policy closed the popup automatically, try full-page redirect sign-in or Email & Password.'
           : 'Click Sign in with Google to try again, or use full-page redirect sign-in if popups are restricted.',
         showRedirectOption: true,
         code,
@@ -246,10 +246,95 @@ export function classifyGoogleSignInFailure(
       tone: 'info',
       title: 'Could not complete Google sign-in',
       message: 'Google sign-in did not finish cleanly this time.',
-      suggestion: 'You can retry Sign in with Google, switch to redirect sign-in, or use Scholar Preview.',
+      suggestion: 'You can retry Sign in with Google, switch to redirect sign-in, or sign in with Email & Password.',
       showRedirectOption: !redirectAlreadyAttempted,
       code,
     },
+  };
+}
+
+export function classifyEmailAuthError(
+  error: unknown,
+  action: 'signin' | 'signup' | 'reset'
+): AuthUiFeedback {
+  const code = extractFirebaseErrorCode(error);
+
+  if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+    return {
+      tone: 'warning',
+      title: 'Check your email or password',
+      message: 'The email address or password did not match an active FocusTrace account.',
+      suggestion: 'Double-check your credentials, create a new account, or use Forgot password to reset.',
+      code,
+    };
+  }
+
+  if (code === 'auth/email-already-in-use') {
+    return {
+      tone: 'info',
+      title: 'Account already exists',
+      message: 'An account with this email address is already registered.',
+      suggestion: 'Switch to Sign In or use Forgot password if you need to reset your password.',
+      code,
+    };
+  }
+
+  if (code === 'auth/weak-password') {
+    return {
+      tone: 'warning',
+      title: 'Choose a stronger password',
+      message: 'Firebase requires at least 6 characters for account passwords.',
+      suggestion: 'Use 8+ characters mixing letters and numbers for stronger account protection.',
+      code,
+    };
+  }
+
+  if (code === 'auth/invalid-email') {
+    return {
+      tone: 'warning',
+      title: 'Invalid email format',
+      message: 'Please enter a valid email address (for example, name@example.com).',
+      code,
+    };
+  }
+
+  if (code === 'auth/too-many-requests') {
+    return {
+      tone: 'warning',
+      title: 'Too many recent attempts',
+      message: 'Sign-in is temporarily rate-limited to protect your account.',
+      suggestion: 'Wait a minute and try again, or reset your password.',
+      code,
+    };
+  }
+
+  if (code === 'auth/operation-not-allowed') {
+    return {
+      tone: 'warning',
+      title: 'Email/Password sign-in not enabled yet',
+      message: 'The Email/Password authentication provider is currently disabled in your Firebase project.',
+      suggestion: 'Enable Email/Password in Firebase Console → Authentication → Sign-in method, or sign in with Google.',
+      code,
+    };
+  }
+
+  if (code === 'auth/network-request-failed') {
+    return {
+      tone: 'warning',
+      title: 'Network interruption',
+      message: 'Could not reach Firebase Authentication right now.',
+      suggestion: 'Verify your connection and try again.',
+      code,
+    };
+  }
+
+  const verb = action === 'signup' ? 'create your account' : action === 'reset' ? 'send the reset email' : 'sign in';
+  return {
+    tone: 'warning',
+    title: 'Authentication did not complete',
+    message: `Unable to ${verb} right now.`,
+    suggestion: 'Please verify your email and try again.',
+    code,
   };
 }
 
@@ -259,7 +344,7 @@ export function buildRedirectCancelledFeedback(isEmbeddedIframe: boolean): AuthU
     title: 'Redirect sign-in did not complete',
     message: 'Google returned without an active session.',
     suggestion: isEmbeddedIframe
-      ? 'Third-party storage blocking in an embedded preview iframe can prevent redirect state from persisting. Try opening the app in a dedicated tab or use Scholar Preview.'
+      ? 'Third-party storage blocking in an embedded preview iframe can prevent redirect state from persisting. Try opening the app in a dedicated tab or sign in with Email & Password.'
       : 'Click Sign in with Google to try again.',
     showRedirectOption: false,
     code: 'auth/redirect-empty',

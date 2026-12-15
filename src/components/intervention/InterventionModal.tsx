@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CheckCircle2, Clock, Lock, Play, ShieldAlert, X } from 'lucide-react';
 import type { InterventionPayload } from '../../types/focustrace';
 import { formatMinutesHuman } from '../../utils/calculations';
+import { clampFocusDuration } from '../../utils/taskScheduling';
 
 export function InterventionModal({
   data,
@@ -20,13 +21,26 @@ export function InterventionModal({
   onStartFocus: (taskId: string | null, title: string, durationMin: number, interventionId?: string) => Promise<void>;
   onViewPendingTasks: () => void;
 }) {
-  const [focusDuration, setFocusDuration] = useState<number>(
-    data?.astar?.suggestedSessionMin || 25
-  );
-  const [lang, setLang] = useState<'en' | 'bn'>(
-    data?.quote?.language === 'bn' ? 'bn' : 'en'
-  );
+  const [focusDuration, setFocusDuration] = useState<number>(25);
+  const [lang, setLang] = useState<'en' | 'bn'>('en');
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!data) return;
+    const targetDur =
+      data.astar?.suggestedSessionMin ||
+      data.recommendedTask?.remainingMinutes ||
+      data.recommendedTask?.estimatedMinutes ||
+      25;
+    setFocusDuration(clampFocusDuration(targetDur, 25));
+    setLang(data.quote?.language === 'bn' ? 'bn' : 'en');
+  }, [
+    data?.interventionId,
+    data?.astar?.suggestedSessionMin,
+    data?.recommendedTask?.remainingMinutes,
+    data?.recommendedTask?.estimatedMinutes,
+    data?.quote?.language,
+  ]);
 
   if (!data) return null;
 
@@ -261,7 +275,7 @@ export function InterventionModal({
 
         {/* Focus Session Duration Selector */}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-4">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs text-[#9CA3AF]">Focus timer:</span>
             {[15, 25, 45, 60].map((min) => (
               <button
@@ -277,6 +291,15 @@ export function InterventionModal({
                 {min}m
               </button>
             ))}
+            <input
+              type="number"
+              aria-label="Custom focus duration minutes"
+              min={5}
+              max={480}
+              value={focusDuration}
+              onChange={(e) => setFocusDuration(clampFocusDuration(e.target.value, 25))}
+              className="w-16 rounded-md border border-slate-800 bg-[#080B12] px-2 py-1 font-mono text-xs text-white"
+            />
           </div>
         </div>
 

@@ -175,6 +175,51 @@ class TestFocusTraceAIEngine(unittest.TestCase):
         })
         self.assertGreaterEqual(len(above_thresh["feedbackApplied"]), 1)
 
+    def test_astar_respects_custom_durations_zero_remaining_and_external_prereq(self):
+        payload = {
+            "currentTimeMin": 600,
+            "sleepStartMin": 1380,
+            "fixedCommitments": [],
+            "tasks": [
+                {
+                    "id": "custom1",
+                    "title": "Custom 37m Review",
+                    "priority": "HIGH",
+                    "taskNature": "MANDATORY",
+                    "estimatedMinutes": 37,
+                    "remainingMinutes": 37,
+                    "prerequisiteTaskId": "completed-yesterday-id",
+                },
+                {
+                    "id": "custom2",
+                    "title": "Custom 95m Architecture",
+                    "priority": "MEDIUM",
+                    "taskNature": "MANDATORY",
+                    "estimatedMinutes": 95,
+                    "remainingMinutes": 95,
+                },
+                {
+                    "id": "wrapup",
+                    "title": "Nearly Done Task",
+                    "priority": "LOW",
+                    "taskNature": "OPTIONAL",
+                    "estimatedMinutes": 60,
+                    "remainingMinutes": 0,
+                },
+            ],
+        }
+        res = run_astar(payload)
+        self.assertTrue(res["feasible"])
+        self.assertEqual(res["recommendedTaskId"], "custom1")
+        self.assertEqual(res["suggestedSessionMin"], 37)
+        # 37 + 95 + 5 (wrapup minimum) = 137m total (did not revert wrapup to 60m)
+        self.assertEqual(res["totalWorkloadMin"], 137)
+        slot_durations = {s["taskId"]: s["durationMin"] for s in res["scheduledSlots"]}
+        self.assertEqual(slot_durations["custom1"], 37)
+        self.assertEqual(slot_durations["custom2"], 95)
+        self.assertEqual(slot_durations["wrapup"], 5)
+
 
 if __name__ == "__main__":
     unittest.main()
+

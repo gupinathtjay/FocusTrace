@@ -11,7 +11,7 @@ from __future__ import annotations
 import heapq
 import json
 import sys
-from typing import Any, Dict, FrozenSet, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
 
 PRIORITY_WEIGHT = {
     "HIGH": 3.0,
@@ -126,11 +126,23 @@ def run_astar(payload: Dict[str, Any]) -> Dict[str, Any]:
             precompleted_ids.add(tid)
             continue
 
-        est = int(raw.get("remainingMinutes") or raw.get("estimatedMinutes") or 30)
-        if est <= 0:
-            warnings.append(f"Task '{raw.get('title', tid)}' had non-positive duration ({est}m); clamped to 15m.")
-            est = 15
-        elif est > 360:
+        raw_rem = raw.get("remainingMinutes")
+        if raw_rem is not None:
+            est = int(raw_rem)
+            if est <= 0:
+                warnings.append(
+                    f"Task '{raw.get('title', tid)}' has 0 remaining minutes while pending; reserved 5m wrap-up block."
+                )
+                est = 5
+        else:
+            raw_est = raw.get("estimatedMinutes")
+            est = int(raw_est) if raw_est is not None else 30
+            if est <= 0:
+                warnings.append(
+                    f"Task '{raw.get('title', tid)}' had non-positive duration ({est}m); clamped to 5m."
+                )
+                est = 5
+        if est > 360:
             warnings.append(
                 f"Task '{raw.get('title', tid)}' has an unreasonable single-block duration ({est}m); capped at 240m for realistic scheduling."
             )
@@ -204,25 +216,23 @@ def run_astar(payload: Dict[str, Any]) -> Dict[str, Any]:
     all_target_set = frozenset(ordered_task_ids)
 
     def heuristic(remaining_ids: FrozenSet[str], cur_t: int) -> float:
-        """Admissible lower bound on remaining cost."""
+        """Strictly admissible lower bound on remaining cost."""
         if not remaining_ids:
             return 0.0
-        min_time_cost = 0.0
-        min_deadline_penalty = 0.0
+        min_cost = 0.0
         for tid in remaining_ids:
             t = tasks_by_id[tid]
             pw = PRIORITY_WEIGHT.get(t["priority"], 1.0)
-            # Lower bound: either scheduled (time * 0.4) or deferred (deferral penalty)
+            # Lower bound for scheduling: at least 0.4 * duration + 0.5 * lateness
             sched_lb = t["duration"] * 0.4
             if t["deadlineMin"] is not None:
                 earliest_finish = cur_t + t["duration"]
                 if earliest_finish > int(t["deadlineMin"]):
                     sched_lb += (earliest_finish - int(t["deadlineMin"])) * pw * 0.5
-            defer_lb = NATURE_DEFERRAL_PENALTY.get(t["taskNature"], 80.0)
-            min_time_cost += min(sched_lb, defer_lb)
-            if t["deadlineMin"] is not None and cur_t > int(t["deadlineMin"]):
-                min_deadline_penalty += 5.0 * pw
-        return round(min_time_cost + min_deadline_penalty * 0.25, 3)
+            # Lower bound for deferring: base deferral penalty * priority weight
+            defer_lb = NATURE_DEFERRAL_PENALTY.get(t["taskNature"], 80.0) * pw
+            min_cost += min(sched_lb, defer_lb)
+        return round(min_cost, 3)
 
     # State key: (scheduled_set, deferred_set, cur_time)
     init_scheduled: FrozenSet[str] = frozenset()
@@ -261,7 +271,11 @@ def run_astar(payload: Dict[str, Any]) -> Dict[str, Any]:
         for tid in sorted(remaining):
             t = tasks_by_id[tid]
             prereq = t["prerequisiteTaskId"]
-            prereq_satisfied = (prereq is None) or (prereq in done_or_pre) or (prereq not in tasks_by_id and prereq in precompleted_ids)
+            prereq_satisfied = (
+                (prereq is None)
+                or (prereq in done_or_pre)
+                or (prereq not in tasks_by_id)
+            )
 
             pw = PRIORITY_WEIGHT.get(t["priority"], 1.0)
             urgency_mult = 1.35 if tid in delayed_task_ids else 1.0
@@ -423,8 +437,8 @@ def run_astar(payload: Dict[str, Any]) -> Dict[str, Any]:
     suggested_session_min = 25
     if next_task:
         dur = int(next_task.get("durationMin", 25))
-        upper_cap = max(25, min(60, max_block_minutes)) if max_block_minutes else 60
-        suggested_session_min = max(15, min(upper_cap, dur))
+        upper_cap = max(25, min(180, max_block_minutes)) if max_block_minutes else 180
+        suggested_session_min = max(5, min(upper_cap, dur))
         if max_block_minutes and dur > upper_cap:
             feedback_applied_notes.append(
                 f"Capped suggested initial block to {suggested_session_min}m based on historical session completion"

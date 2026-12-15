@@ -1,6 +1,7 @@
 import { prisma } from '../db';
 import { getLocalTimeParts } from '../../src/utils/calculations';
 import { recomputeDisciplineScoreForDate } from './discipline';
+import { recomputeAStarScheduleForUser } from './astarScheduler';
 
 /**
  * Populates clearly identifiable, removable sample data ONLY when explicitly
@@ -212,6 +213,7 @@ export async function seedSampleDataForUser(userId: string) {
   });
 
   await recomputeDisciplineScoreForDate(userId, today);
+  await recomputeAStarScheduleForUser(userId, { dateKey: today, emitSync: false }).catch(() => {});
   return { seeded: true };
 }
 

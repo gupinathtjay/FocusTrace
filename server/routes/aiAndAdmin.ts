@@ -4,7 +4,8 @@ import { z } from 'zod';
 import { prisma } from '../db';
 import { requireAdmin, requireAuth } from '../auth';
 import { emitUserSyncEvent } from '../sync';
-import { runAOStarPlanner, runAStarPlanner } from '../services/pythonBridge';
+import { runAOStarPlanner } from '../services/pythonBridge';
+import { recomputeAStarScheduleForUser } from '../services/astarScheduler';
 import {
   getAppRestrictionStatus,
   processAppOpenAttempt,
@@ -18,7 +19,6 @@ import {
   computeAvailableMinutesUntilSleep,
   computeTaskMetrics,
   getLocalTimeParts,
-  parseHHMMToMinutes,
 } from '../../src/utils/calculations';
 
 export const aiAndAdminRouter = Router();
@@ -42,102 +42,50 @@ aiAndAdminRouter.post('/astar/optimize', requireAuth, async (req, res) => {
   const parsed = schema.safeParse(req.body ?? {});
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
 
-  const settings = await prisma.userSettings.findUnique({ where: { userId: req.user!.id } });
-  const tz = settings?.timezone || 'Asia/Dhaka';
-  const local = getLocalTimeParts(tz);
-  const dateKey = parsed.data.dateKey || local.dateKey;
-
-  const [tasks, schedule, feedbackBundle] = await Promise.all([
-    prisma.task.findMany({ where: { userId: req.user!.id, scheduledDate: dateKey } }),
-    prisma.dailySchedule.findUnique({ where: { userId_dateKey: { userId: req.user!.id, dateKey } } }),
-    buildAlgorithmFeedback(req.user!.id, true),
-  ]);
-
-  const savedSlots = schedule ? JSON.parse(schedule.slotsJson) : [];
-  const fixedCommitments =
-    parsed.data.fixedCommitments ??
-    (Array.isArray(savedSlots) ? savedSlots.filter((s: { fixed?: boolean }) => s.fixed) : []);
-
-  const sleepStartMin =
-    parsed.data.sleepStartMin ?? (parseHHMMToMinutes(settings?.sleepWindowStart) ?? 23 * 60 + 30);
-
-  const astarInput = {
-    currentTimeMin: parsed.data.currentTimeMin ?? local.minutesFromMidnight,
-    sleepStartMin,
-    fixedCommitments,
-    tasks: tasks.map((t) => ({
-      id: t.id,
-      title: t.title,
-      category: t.category,
-      taskNature: t.taskNature,
-      priority: t.priority,
-      estimatedMinutes: t.estimatedMinutes,
-      remainingMinutes: Math.max(0, t.estimatedMinutes - t.completedMinutes),
-      completed: t.status === 'COMPLETED',
-      status: t.status,
-      prerequisiteTaskId: t.prerequisiteTaskId,
-      deadlineMin: t.deadline ? getLocalTimeParts(tz, new Date(t.deadline)).minutesFromMidnight : null,
-    })),
-    historicalFeedback: feedbackBundle.astarFeedback,
-  };
-
-  const result = await runAStarPlanner(astarInput);
-
-  await prisma.optimizedSchedule.create({
-    data: {
-      userId: req.user!.id,
-      dateKey,
-      totalCost: result.fCost,
-      feasible: result.feasible,
-      slotsJson: JSON.stringify(result.scheduledSlots),
-      conflictsJson: JSON.stringify(result.conflicts),
-      explanation: result.explanation,
-    },
-  });
-
-  await prisma.aStarPlanningResult.create({
-    data: {
-      userId: req.user!.id,
-      dateKey,
-      recommendedTaskId: result.recommendedTaskId,
-      recommendedTaskTitle: result.recommendedTaskTitle,
-      recommendedSequenceJson: JSON.stringify(result.recommendedSequence),
-      estimatedCompletionMin: result.estimatedCompletionMin,
-      availableMinutes: result.availableMinutes,
-      feasible: result.feasible,
-      deadlineWarningsJson: JSON.stringify(result.deadlineWarnings),
-      suggestedSessionMin: result.suggestedSessionMin,
-      alternativeScheduleJson: result.alternativeSchedule ? JSON.stringify(result.alternativeSchedule) : null,
-      gCost: result.gCost,
-      hCost: result.hCost,
-      fCost: result.fCost,
-      nodesExpanded: result.nodesExpanded,
-      explanation: result.explanation,
-    },
-  });
-
-  await emitUserSyncEvent({
-    userId: req.user!.id,
-    eventType: 'schedule:updated',
-    entityType: 'OptimizedSchedule',
-    payload: { dateKey, astar: result },
+  const result = await recomputeAStarScheduleForUser(req.user!.id, {
+    dateKey: parsed.data.dateKey,
+    currentTimeMin: parsed.data.currentTimeMin,
+    sleepStartMin: parsed.data.sleepStartMin,
+    fixedCommitments: parsed.data.fixedCommitments,
+    emitSync: true,
+    includeHistoricalFeedbackRecord: true,
   });
 
   res.json({ result });
 });
 
 aiAndAdminRouter.get('/astar/latest', requireAuth, async (req, res) => {
+  const settings = await prisma.userSettings.findUnique({ where: { userId: req.user!.id } });
+  const local = getLocalTimeParts(settings?.timezone || 'Asia/Dhaka');
+
   const latest = await prisma.aStarPlanningResult.findFirst({
-    where: { userId: req.user!.id },
+    where: { userId: req.user!.id, dateKey: local.dateKey },
     orderBy: { createdAt: 'desc' },
   });
-  if (!latest) return res.json({ latest: null });
 
-  const recommendedSequence = JSON.parse(latest.recommendedSequenceJson);
+  if (!latest) {
+    const live = await recomputeAStarScheduleForUser(req.user!.id, {
+      dateKey: local.dateKey,
+      emitSync: false,
+      includeHistoricalFeedbackRecord: false,
+    }).catch(() => null);
+    return res.json({ latest: live });
+  }
+
+  const latestOpt = await prisma.optimizedSchedule.findFirst({
+    where: { userId: req.user!.id, dateKey: latest.dateKey },
+    orderBy: { createdAt: 'desc' },
+  });
+
+  const recommendedSequence: Array<{ durationMin?: number }> = JSON.parse(latest.recommendedSequenceJson);
   const deadlineWarnings = JSON.parse(latest.deadlineWarningsJson);
-  const alternativeSchedule = latest.alternativeScheduleJson
-    ? JSON.parse(latest.alternativeScheduleJson)
-    : null;
+  const alternativeSchedule: { todayBlocks?: unknown[]; rescheduledTomorrow?: Array<{ durationMin?: number }> } | null =
+    latest.alternativeScheduleJson ? JSON.parse(latest.alternativeScheduleJson) : null;
+  const deferredTasks = alternativeSchedule?.rescheduledTomorrow ?? [];
+  const conflicts = latestOpt ? JSON.parse(latestOpt.conflictsJson) : [];
+  const totalWorkloadMin =
+    recommendedSequence.reduce((sum, s) => sum + (Number(s.durationMin) || 0), 0) +
+    deferredTasks.reduce((sum, d) => sum + (Number(d.durationMin) || 0), 0);
 
   res.json({
     latest: {
@@ -145,10 +93,10 @@ aiAndAdminRouter.get('/astar/latest', requireAuth, async (req, res) => {
       algorithm: 'A_STAR',
       recommendedSequence,
       scheduledSlots: recommendedSequence,
-      deferredTasks: alternativeSchedule?.rescheduledTomorrow ?? [],
-      totalWorkloadMin: latest.estimatedCompletionMin,
+      deferredTasks,
+      totalWorkloadMin,
       deadlineWarnings,
-      conflicts: [],
+      conflicts,
       alternativeSchedule,
     },
   });
@@ -327,6 +275,10 @@ aiAndAdminRouter.post('/interventions/:id/respond', requireAuth, async (req, res
       });
       taskCompleted = true;
       await recomputeDisciplineScoreForDate(req.user!.id, task.scheduledDate);
+      await recomputeAStarScheduleForUser(req.user!.id, {
+        dateKey: task.scheduledDate,
+        emitSync: true,
+      }).catch(() => {});
       await emitUserSyncEvent({
         userId: req.user!.id,
         eventType: 'task:completed',
@@ -474,11 +426,22 @@ aiAndAdminRouter.post('/focus-sessions', requireAuth, async (req, res) => {
     interventionId: z.string().optional().nullable(),
     deviceId: z.string().optional().nullable(),
     title: z.string().min(1).max(160),
-    plannedDurationMin: z.number().int().min(5).max(180).default(25),
+    plannedDurationMin: z.number().int().min(5).max(480).default(25),
     sourceDevice: z.string().max(80).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+
+  await prisma.focusSession.updateMany({
+    where: {
+      userId: req.user!.id,
+      status: { in: ['RUNNING', 'PAUSED'] },
+    },
+    data: {
+      status: 'ABANDONED',
+      endedAt: new Date(),
+    },
+  });
 
   const session = await prisma.focusSession.create({
     data: {
@@ -548,18 +511,38 @@ aiAndAdminRouter.patch('/focus-sessions/:id', requireAuth, async (req, res) => {
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
 
   const d = parsed.data;
+  const now = new Date();
+  const isPausing = d.status === 'PAUSED' && owned.status === 'RUNNING';
+  const isResuming = d.status === 'RUNNING' && owned.status === 'PAUSED';
+  const isCompleting = d.status === 'COMPLETED' && owned.status !== 'COMPLETED';
+
+  const runningSegmentSec =
+    owned.status === 'RUNNING'
+      ? Math.max(0, Math.floor((now.getTime() - owned.startedAt.getTime()) / 1000))
+      : 0;
+  const computedElapsedSec = owned.actualDurationSec + runningSegmentSec;
+  const resolvedActualDurationSec =
+    d.actualDurationSec !== undefined
+      ? d.actualDurationSec
+      : isPausing || isCompleting || d.status === 'ABANDONED'
+      ? computedElapsedSec
+      : undefined;
+
   const session = await prisma.focusSession.update({
     where: { id: owned.id },
     data: {
       ...(d.status ? { status: d.status } : {}),
-      ...(d.actualDurationSec !== undefined ? { actualDurationSec: d.actualDurationSec } : {}),
-      ...(d.status === 'PAUSED' ? { pausedAt: new Date() } : {}),
-      ...(d.status === 'COMPLETED' || d.status === 'ABANDONED' ? { endedAt: new Date() } : {}),
+      ...(resolvedActualDurationSec !== undefined ? { actualDurationSec: resolvedActualDurationSec } : {}),
+      ...(isPausing ? { pausedAt: now } : {}),
+      ...(isResuming ? { startedAt: now, pausedAt: null } : {}),
+      ...(d.status === 'COMPLETED' || d.status === 'ABANDONED' ? { endedAt: now } : {}),
     },
+    include: { task: { select: { id: true, title: true, priority: true } } },
   });
 
   if (d.status === 'COMPLETED') {
-    const minutesLogged = Math.max(1, Math.round((d.actualDurationSec ?? owned.plannedDurationMin * 60) / 60));
+    const loggedSec = resolvedActualDurationSec ?? owned.plannedDurationMin * 60;
+    const minutesLogged = Math.max(1, Math.round(loggedSec / 60));
     const settings = await prisma.userSettings.findUnique({ where: { userId: req.user!.id } });
     const dateKey = getLocalTimeParts(settings?.timezone || 'Asia/Dhaka').dateKey;
 
@@ -573,7 +556,7 @@ aiAndAdminRouter.patch('/focus-sessions/:id', requireAuth, async (req, res) => {
         launchCount: 1,
         sourceOrigin: 'WEB',
         startedAt: owned.startedAt,
-        endedAt: new Date(),
+        endedAt: now,
         dateKey,
       },
     });
@@ -581,17 +564,20 @@ aiAndAdminRouter.patch('/focus-sessions/:id', requireAuth, async (req, res) => {
     if (owned.taskId) {
       const task = await prisma.task.findUnique({ where: { id: owned.taskId } });
       if (task) {
-        const newCompletedMin = Math.min(task.estimatedMinutes, task.completedMinutes + minutesLogged);
+        const newCompletedMin = d.completeLinkedTask
+          ? task.estimatedMinutes
+          : Math.min(task.estimatedMinutes, task.completedMinutes + minutesLogged);
         await prisma.task.update({
           where: { id: task.id },
           data: {
             completedMinutes: newCompletedMin,
-            ...(d.completeLinkedTask ? { status: 'COMPLETED', completedAt: new Date() } : {}),
+            ...(d.completeLinkedTask ? { status: 'COMPLETED', completedAt: now } : {}),
           },
         });
       }
     }
     await recomputeDisciplineScoreForDate(req.user!.id, dateKey);
+    await recomputeAStarScheduleForUser(req.user!.id, { dateKey, emitSync: true }).catch(() => {});
   }
 
   if (d.status === 'COMPLETED' || d.status === 'ABANDONED' || d.status === 'PAUSED') {

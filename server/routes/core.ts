@@ -4,6 +4,7 @@ import { prisma } from '../db';
 import { issuePreviewToken, requireAuth, upsertUserFromVerifiedIdentity, verifyBearerToken } from '../auth';
 import { emitUserSyncEvent } from '../sync';
 import { recomputeDisciplineScoreForDate } from '../services/discipline';
+import { recomputeAStarScheduleForUser } from '../services/astarScheduler';
 import { clearDemoActivityForUser, seedSampleDataForUser } from '../services/demoSeed';
 import {
   handleActivityDeletionAnalytics,
@@ -28,7 +29,14 @@ coreRouter.post('/auth/session', async (req, res) => {
   if (!identity) {
     return res.status(401).json({ error: 'Invalid Firebase or session token' });
   }
-  const user = await upsertUserFromVerifiedIdentity(identity);
+  const requestedDisplayName =
+    typeof req.body?.displayName === 'string' && req.body.displayName.trim().length > 0
+      ? req.body.displayName.trim().slice(0, 80)
+      : undefined;
+  const user = await upsertUserFromVerifiedIdentity({
+    ...identity,
+    name: identity.name || requestedDisplayName,
+  });
   if (user.status === 'SUSPENDED') {
     return res.status(403).json({ error: 'Account suspended' });
   }
@@ -207,6 +215,10 @@ coreRouter.patch('/settings', requireAuth, async (req, res) => {
       ? prisma.userInterventionSettings.update({ where: { userId: req.user!.id }, data: intSettingsUpdate })
       : prisma.userInterventionSettings.findUnique({ where: { userId: req.user!.id } }),
   ]);
+
+  if (d.timezone !== undefined || d.sleepWindowStart !== undefined) {
+    await recomputeAStarScheduleForUser(req.user!.id, { emitSync: true }).catch(() => {});
+  }
 
   await emitUserSyncEvent({
     userId: req.user!.id,
@@ -392,6 +404,10 @@ coreRouter.post('/tasks', requireAuth, async (req, res) => {
   });
 
   await recomputeDisciplineScoreForDate(req.user!.id, task.scheduledDate);
+  await recomputeAStarScheduleForUser(req.user!.id, {
+    dateKey: task.scheduledDate,
+    emitSync: true,
+  }).catch(() => {});
   await emitUserSyncEvent({
     userId: req.user!.id,
     eventType: 'task:created',
@@ -426,16 +442,24 @@ coreRouter.patch('/tasks/:id', requireAuth, async (req, res) => {
   const d = parsed.data;
   const becomingCompleted = d.status === 'COMPLETED' && owned.status !== 'COMPLETED';
   const reopening = d.status && d.status !== 'COMPLETED' && owned.status === 'COMPLETED';
+  const nextEstimated = d.estimatedMinutes ?? owned.estimatedMinutes;
+  const clampedCompletedMinutes =
+    d.completedMinutes !== undefined
+      ? Math.min(nextEstimated, d.completedMinutes)
+      : d.estimatedMinutes !== undefined && owned.completedMinutes > nextEstimated
+      ? nextEstimated
+      : undefined;
 
   const task = await prisma.task.update({
     where: { id: owned.id },
     data: {
       ...d,
+      ...(clampedCompletedMinutes !== undefined ? { completedMinutes: clampedCompletedMinutes } : {}),
       ...(d.deadline !== undefined ? { deadline: d.deadline ? new Date(d.deadline) : null } : {}),
       ...(becomingCompleted
-        ? { completedAt: new Date(), completedMinutes: owned.estimatedMinutes }
+        ? { completedAt: new Date(), completedMinutes: nextEstimated }
         : reopening
-        ? { completedAt: null }
+        ? { completedAt: null, ...(d.completedMinutes === undefined ? { completedMinutes: 0 } : {}) }
         : {}),
     },
     include: { reminders: true },
@@ -456,6 +480,10 @@ coreRouter.patch('/tasks/:id', requireAuth, async (req, res) => {
   if (becomingCompleted || d.status === 'IN_PROGRESS' || d.completedMinutes !== undefined) {
     await recomputeAnalyticsForUser(req.user!.id, { emitSync: true, recordAlgorithmFeedback: false });
   }
+  await recomputeAStarScheduleForUser(req.user!.id, {
+    dateKey: task.scheduledDate,
+    emitSync: true,
+  }).catch(() => {});
   await emitUserSyncEvent({
     userId: req.user!.id,
     eventType: becomingCompleted ? 'task:completed' : 'task:updated',
@@ -473,6 +501,10 @@ coreRouter.delete('/tasks/:id', requireAuth, async (req, res) => {
 
   await prisma.task.delete({ where: { id: owned.id } });
   await recomputeDisciplineScoreForDate(req.user!.id, owned.scheduledDate);
+  await recomputeAStarScheduleForUser(req.user!.id, {
+    dateKey: owned.scheduledDate,
+    emitSync: true,
+  }).catch(() => {});
   await emitUserSyncEvent({
     userId: req.user!.id,
     eventType: 'task:deleted',
@@ -938,12 +970,17 @@ coreRouter.put('/schedule', requireAuth, async (req, res) => {
     },
   });
 
+  const astar = await recomputeAStarScheduleForUser(req.user!.id, {
+    dateKey,
+    emitSync: true,
+  }).catch(() => null);
+
   await emitUserSyncEvent({
     userId: req.user!.id,
     eventType: 'schedule:updated',
     entityType: 'DailySchedule',
     entityId: saved.id,
-    payload: { dateKey, slots: parsed.data.slots },
+    payload: { dateKey, slots: parsed.data.slots, ...(astar ? { astar } : {}) },
   });
 
   res.json({ dateKey, slots: parsed.data.slots });

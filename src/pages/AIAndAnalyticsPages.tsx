@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Bot, Cpu, Download, Network, Send } from 'lucide-react';
 import { ChartCanvas } from '../components/common/ChartCanvas';
 import { EmptyState, Panel } from '../components/common/States';
@@ -8,25 +8,40 @@ import type {
   AStarResultPayload,
   DisciplineResult,
 } from '../types/focustrace';
-import { formatMinutesHuman } from '../utils/calculations';
+import { formatMinutesHuman, parseHHMMToMinutes } from '../utils/calculations';
 
 export function AStarOptimizerPage({
   result,
+  sleepWindowStart,
   onRunAStar,
 }: {
   result: AStarResultPayload | null;
+  sleepWindowStart?: string | null;
   onRunAStar: (params?: { currentTimeMin?: number; sleepStartMin?: number }) => Promise<void>;
 }) {
-  const [startHour, setStartHour] = useState(9);
-  const [sleepHour, setSleepHour] = useState(23);
+  const defaultSleepMin = parseHHMMToMinutes(sleepWindowStart) ?? 23 * 60 + 30;
+  const [useLiveCurrentTime, setUseLiveCurrentTime] = useState(true);
+  const [startHour, setStartHour] = useState(() => new Date().getHours());
+  const [sleepHour, setSleepHour] = useState(() => Math.floor(defaultSleepMin / 60));
   const [running, setRunning] = useState(false);
+
+  useEffect(() => {
+    const parsed = parseHHMMToMinutes(sleepWindowStart);
+    if (parsed !== null) {
+      setSleepHour(Math.floor(parsed / 60));
+    }
+  }, [sleepWindowStart]);
 
   const handleRun = async () => {
     setRunning(true);
     try {
+      const sleepMin =
+        !useLiveCurrentTime || sleepHour !== Math.floor(defaultSleepMin / 60)
+          ? sleepHour * 60 + (defaultSleepMin % 60)
+          : undefined;
       await onRunAStar({
-        currentTimeMin: startHour * 60,
-        sleepStartMin: sleepHour * 60 + 30,
+        ...(useLiveCurrentTime ? {} : { currentTimeMin: startHour * 60 }),
+        ...(sleepMin !== undefined ? { sleepStartMin: sleepMin } : {}),
       });
     } finally {
       setRunning(false);
@@ -37,7 +52,7 @@ export function AStarOptimizerPage({
     <div className="space-y-6">
       <Panel
         title="A* Search Daily Schedule Optimizer"
-        subtitle="Real Python A* Search (f(n) = g(n) + h(n)) over task priorities, prerequisites, deadlines, and sleep bounds"
+        subtitle="Real Python A* Search (f(n) = g(n) + h(n)) over task priorities, prerequisites, deadlines, and sleep bounds — updates automatically as tasks change"
         action={
           <button
             type="button"
@@ -46,40 +61,54 @@ export function AStarOptimizerPage({
             className="inline-flex items-center gap-2 rounded-lg bg-[#3B82F6] px-4 py-2 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-50 whitespace-nowrap"
           >
             <Cpu className="h-4 w-4" />
-            <span>{running ? 'Running Python A*...' : 'Execute A* Search'}</span>
+            <span>{running ? 'Running Python A*...' : 'Re-run A* Search'}</span>
           </button>
         }
       >
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-5">
-          <div>
-            <label htmlFor="astar-start" className="block text-xs text-[#9CA3AF] mb-1">
-              Planning Start Hour (0–23)
-            </label>
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <label className="inline-flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer">
             <input
-              id="astar-start"
-              type="number"
-              min={0}
-              max={23}
-              value={startHour}
-              onChange={(e) => setStartHour(Math.min(23, Math.max(0, Number(e.target.value) || 0)))}
-              className="w-full rounded-lg border border-slate-700 bg-[#080B12] px-3 py-2 font-mono text-sm text-white"
+              type="checkbox"
+              checked={useLiveCurrentTime}
+              onChange={(e) => setUseLiveCurrentTime(e.target.checked)}
+              className="rounded border-slate-700 bg-[#080B12] text-[#3B82F6]"
             />
-          </div>
-          <div>
-            <label htmlFor="astar-sleep" className="block text-xs text-[#9CA3AF] mb-1">
-              Sleep Cutoff Hour (0–23)
-            </label>
-            <input
-              id="astar-sleep"
-              type="number"
-              min={0}
-              max={23}
-              value={sleepHour}
-              onChange={(e) => setSleepHour(Math.min(23, Math.max(0, Number(e.target.value) || 23)))}
-              className="w-full rounded-lg border border-slate-700 bg-[#080B12] px-3 py-2 font-mono text-sm text-white"
-            />
-          </div>
+            <span>Use current local time &amp; profile sleep cutoff ({sleepWindowStart || '23:30'})</span>
+          </label>
         </div>
+
+        {!useLiveCurrentTime && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-5">
+            <div>
+              <label htmlFor="astar-start" className="block text-xs text-[#9CA3AF] mb-1">
+                Planning Start Hour (0–23)
+              </label>
+              <input
+                id="astar-start"
+                type="number"
+                min={0}
+                max={23}
+                value={startHour}
+                onChange={(e) => setStartHour(Math.min(23, Math.max(0, Number(e.target.value) || 0)))}
+                className="w-full rounded-lg border border-slate-700 bg-[#080B12] px-3 py-2 font-mono text-sm text-white"
+              />
+            </div>
+            <div>
+              <label htmlFor="astar-sleep" className="block text-xs text-[#9CA3AF] mb-1">
+                Sleep Cutoff Hour (0–23)
+              </label>
+              <input
+                id="astar-sleep"
+                type="number"
+                min={0}
+                max={23}
+                value={sleepHour}
+                onChange={(e) => setSleepHour(Math.min(23, Math.max(0, Number(e.target.value) || 23)))}
+                className="w-full rounded-lg border border-slate-700 bg-[#080B12] px-3 py-2 font-mono text-sm text-white"
+              />
+            </div>
+          </div>
+        )}
 
         {!result ? (
           <EmptyState

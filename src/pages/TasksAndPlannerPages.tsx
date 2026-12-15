@@ -1,19 +1,30 @@
-import { useState } from 'react';
-import { Calendar, CheckCircle2, Pause, Play, Plus, Square, Trash2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Calendar, Check, CheckCircle2, Pause, Pencil, Play, Plus, Square, Trash2, X } from 'lucide-react';
 import { EmptyState, Panel } from '../components/common/States';
 import type { FocusSessionItem, TaskItem, TaskMetrics } from '../types/focustrace';
 import { formatMinutesHuman } from '../utils/calculations';
+import {
+  clampFocusDuration,
+  clampTaskDuration,
+  getTaskRemainingMinutes,
+  resolveFocusDurationForTask,
+} from '../utils/taskScheduling';
+
+const DURATION_CHIPS = [15, 25, 45, 60, 90] as const;
 
 export function TaskManagerPage({
   tasks,
   metrics,
+  serverDateKey,
   onCreateTask,
   onToggleTask,
   onUpdateTask,
   onDeleteTask,
+  onFocusTask,
 }: {
   tasks: TaskItem[];
   metrics: TaskMetrics | null;
+  serverDateKey?: string | null;
   onCreateTask: (payload: {
     title: string;
     description?: string;
@@ -27,6 +38,7 @@ export function TaskManagerPage({
   onToggleTask: (task: TaskItem) => Promise<void>;
   onUpdateTask: (id: string, patch: Partial<TaskItem>) => Promise<void>;
   onDeleteTask: (id: string) => Promise<void>;
+  onFocusTask?: (task: TaskItem) => void;
 }) {
   const [filter, setFilter] = useState<'today' | 'upcoming' | 'completed' | 'overdue' | 'calendar'>('today');
   const [title, setTitle] = useState('');
@@ -34,11 +46,19 @@ export function TaskManagerPage({
   const [category, setCategory] = useState<TaskItem['category']>('study');
   const [taskNature, setTaskNature] = useState<TaskItem['taskNature']>('MANDATORY');
   const [priority, setPriority] = useState<TaskItem['priority']>('HIGH');
-  const [estimatedMinutes, setEstimatedMinutes] = useState(45);
+  const [estimatedMinutesStr, setEstimatedMinutesStr] = useState('45');
   const [deadlineTime, setDeadlineTime] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  const todayKey = new Date().toISOString().slice(0, 10);
+  // Inline task editing state
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editMinutesStr, setEditMinutesStr] = useState('45');
+  const [editPriority, setEditPriority] = useState<TaskItem['priority']>('HIGH');
+  const [editNature, setEditNature] = useState<TaskItem['taskNature']>('MANDATORY');
+  const [editSaving, setEditSaving] = useState(false);
+
+  const todayKey = serverDateKey || new Date().toISOString().slice(0, 10);
   const nowMs = Date.now();
 
   const filteredTasks = tasks.filter((t) => {
@@ -47,8 +67,7 @@ export function TaskManagerPage({
       return (
         t.status !== 'COMPLETED' &&
         t.taskNature !== 'OPTIONAL' &&
-        t.deadline &&
-        new Date(t.deadline).getTime() < nowMs
+        ((t.deadline && new Date(t.deadline).getTime() < nowMs) || t.scheduledDate < todayKey)
       );
     }
     if (filter === 'upcoming') return t.scheduledDate > todayKey && t.status !== 'COMPLETED';
@@ -59,6 +78,8 @@ export function TaskManagerPage({
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
+    const durationMin = clampTaskDuration(estimatedMinutesStr, 45);
+    setEstimatedMinutesStr(String(durationMin));
     setSubmitting(true);
     try {
       let deadlineIso: string | null = null;
@@ -72,14 +93,40 @@ export function TaskManagerPage({
         category,
         taskNature,
         priority,
-        estimatedMinutes,
+        estimatedMinutes: durationMin,
         deadline: deadlineIso,
+        scheduledDate: todayKey,
       });
       setTitle('');
       setDescription('');
       setDeadlineTime('');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const beginEdit = (task: TaskItem) => {
+    setEditingId(task.id);
+    setEditTitle(task.title);
+    setEditMinutesStr(String(task.estimatedMinutes));
+    setEditPriority(task.priority);
+    setEditNature(task.taskNature);
+  };
+
+  const saveEdit = async (task: TaskItem) => {
+    if (!editTitle.trim()) return;
+    setEditSaving(true);
+    try {
+      const nextEst = clampTaskDuration(editMinutesStr, task.estimatedMinutes);
+      await onUpdateTask(task.id, {
+        title: editTitle.trim(),
+        estimatedMinutes: nextEst,
+        priority: editPriority,
+        taskNature: editNature,
+      });
+      setEditingId(null);
+    } finally {
+      setEditSaving(false);
     }
   };
 
@@ -114,7 +161,7 @@ export function TaskManagerPage({
       </div>
 
       {/* Create Task Form */}
-      <Panel title="Create Synchronized Task" subtitle="Tasks sync immediately to connected PC, Android, and Browser clients">
+      <Panel title="Create Synchronized Task" subtitle="Tasks sync immediately to connected PC, Android, and Browser clients and auto-update A* scheduling">
         <form onSubmit={handleCreate} className="grid grid-cols-1 md:grid-cols-12 gap-3">
           <div className="md:col-span-5">
             <label htmlFor="task-title" className="block text-xs text-[#9CA3AF] mb-1">
@@ -184,17 +231,36 @@ export function TaskManagerPage({
 
           <div className="md:col-span-2">
             <label htmlFor="task-est" className="block text-xs text-[#9CA3AF] mb-1">
-              Duration (min)
+              Duration (min, 5–480)
             </label>
             <input
               id="task-est"
               type="number"
               min={5}
               max={480}
-              value={estimatedMinutes}
-              onChange={(e) => setEstimatedMinutes(Number(e.target.value) || 30)}
+              value={estimatedMinutesStr}
+              onChange={(e) => setEstimatedMinutesStr(e.target.value)}
+              onBlur={() => setEstimatedMinutesStr(String(clampTaskDuration(estimatedMinutesStr, 45)))}
               className="w-full rounded-lg border border-slate-700 bg-[#080B12] px-3 py-2 font-mono text-sm text-white focus:border-[#3B82F6] focus:outline-none"
             />
+          </div>
+
+          <div className="md:col-span-12 flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-[#9CA3AF] mr-1">Quick duration:</span>
+            {DURATION_CHIPS.map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setEstimatedMinutesStr(String(m))}
+                className={`rounded-md px-2.5 py-1 font-mono text-xs tabular-nums transition-colors ${
+                  Number(estimatedMinutesStr) === m
+                    ? 'bg-[#3B82F6] text-white'
+                    : 'border border-slate-800 bg-[#080B12] text-[#9CA3AF] hover:text-white'
+                }`}
+              >
+                {m}m
+              </button>
+            ))}
           </div>
 
           <div className="md:col-span-7">
@@ -299,83 +365,162 @@ export function TaskManagerPage({
           <ul className="divide-y divide-slate-800/80">
             {filteredTasks.map((task) => {
               const isDone = task.status === 'COMPLETED';
+              const isEditing = editingId === task.id;
+              const focusMin = resolveFocusDurationForTask(task);
               return (
-                <li key={task.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
-                  <div className="flex items-start gap-3 min-w-0 flex-1">
-                    <button
-                      type="button"
-                      onClick={() => onToggleTask(task)}
-                      aria-label={isDone ? `Reopen ${task.title}` : `Complete ${task.title}`}
-                      className="mt-0.5 shrink-0"
-                    >
-                      <CheckCircle2
-                        className={`h-5 w-5 transition-colors ${
-                          isDone ? 'text-[#10B981]' : 'text-[#4B5563] hover:text-[#10B981]'
-                        }`}
-                      />
-                    </button>
-                    <div className="min-w-0">
-                      <div
-                        className={`text-sm font-medium ${
-                          isDone ? 'line-through text-[#6B7280]' : 'text-[#F9FAFB]'
-                        }`}
+                <li key={task.id} className="py-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={() => onToggleTask(task)}
+                        aria-label={isDone ? `Reopen ${task.title}` : `Complete ${task.title}`}
+                        className="mt-0.5 shrink-0"
                       >
-                        {task.title}
-                      </div>
-                      {task.description && (
-                        <p className="mt-0.5 text-xs text-[#9CA3AF]">{task.description}</p>
-                      )}
-                      <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#9CA3AF] font-mono">
-                        <span className={task.priority === 'HIGH' ? 'text-[#F59E0B]' : ''}>
-                          {task.priority}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>{task.taskNature}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{task.category}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          {task.completedMinutes}/{task.estimatedMinutes}m
-                        </span>
-                        {task.deadline && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span>
-                              Due{' '}
-                              {new Date(task.deadline).toLocaleTimeString([], {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })}
-                            </span>
-                          </>
+                        <CheckCircle2
+                          className={`h-5 w-5 transition-colors ${
+                            isDone ? 'text-[#10B981]' : 'text-[#4B5563] hover:text-[#10B981]'
+                          }`}
+                        />
+                      </button>
+                      <div className="min-w-0">
+                        <div
+                          className={`text-sm font-medium ${
+                            isDone ? 'line-through text-[#6B7280]' : 'text-[#F9FAFB]'
+                          }`}
+                        >
+                          {task.title}
+                        </div>
+                        {task.description && (
+                          <p className="mt-0.5 text-xs text-[#9CA3AF]">{task.description}</p>
                         )}
+                        <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#9CA3AF] font-mono">
+                          <span className={task.priority === 'HIGH' ? 'text-[#F59E0B]' : ''}>
+                            {task.priority}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>{task.taskNature}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{task.category}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            {task.completedMinutes}/{task.estimatedMinutes}m
+                          </span>
+                          {task.deadline && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>
+                                Due{' '}
+                                {new Date(task.deadline).toLocaleTimeString([], {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </span>
+                            </>
+                          )}
+                        </div>
                       </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      {!isDone && onFocusTask && (
+                        <button
+                          type="button"
+                          onClick={() => onFocusTask(task)}
+                          aria-label={`Focus on ${task.title}`}
+                          className="inline-flex items-center gap-1 rounded-md border border-blue-500/40 bg-blue-500/10 px-2.5 py-1 font-mono text-xs text-[#93C5FD] hover:bg-blue-500/20 hover:text-white whitespace-nowrap"
+                        >
+                          <Play className="h-3 w-3" />
+                          <span>Focus {focusMin}m</span>
+                        </button>
+                      )}
+                      {!isDone && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateTask(task.id, {
+                              completedMinutes: Math.min(task.estimatedMinutes, task.completedMinutes + 15),
+                            })
+                          }
+                          className="rounded-md border border-slate-700 px-2.5 py-1 font-mono text-xs text-[#D1D5DB] hover:border-[#3B82F6] whitespace-nowrap"
+                        >
+                          +15m
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => (isEditing ? setEditingId(null) : beginEdit(task))}
+                        aria-label={`Edit ${task.title}`}
+                        className="rounded-md p-1.5 text-[#9CA3AF] hover:bg-slate-800 hover:text-white"
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteTask(task.id)}
+                        aria-label={`Delete ${task.title}`}
+                        className="rounded-md p-1.5 text-[#9CA3AF] hover:bg-red-500/10 hover:text-red-400"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    {!isDone && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateTask(task.id, {
-                            completedMinutes: Math.min(task.estimatedMinutes, task.completedMinutes + 15),
-                          })
-                        }
-                        className="rounded-md border border-slate-700 px-2.5 py-1 font-mono text-xs text-[#D1D5DB] hover:border-[#3B82F6] whitespace-nowrap"
-                      >
-                        +15m
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => onDeleteTask(task.id)}
-                      aria-label={`Delete ${task.title}`}
-                      className="rounded-md p-1.5 text-[#9CA3AF] hover:bg-red-500/10 hover:text-red-400"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
+                  {isEditing && (
+                    <div className="ml-8 grid grid-cols-1 sm:grid-cols-12 gap-2 rounded-lg border border-slate-800 bg-[#080B12] p-3">
+                      <div className="sm:col-span-5">
+                        <label className="block text-[11px] text-[#9CA3AF] mb-1">Title</label>
+                        <input
+                          type="text"
+                          value={editTitle}
+                          onChange={(e) => setEditTitle(e.target.value)}
+                          className="w-full rounded-md border border-slate-700 bg-[#111827] px-2.5 py-1.5 text-xs text-white"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] text-[#9CA3AF] mb-1">Duration (m)</label>
+                        <input
+                          type="number"
+                          min={5}
+                          max={480}
+                          value={editMinutesStr}
+                          onChange={(e) => setEditMinutesStr(e.target.value)}
+                          className="w-full rounded-md border border-slate-700 bg-[#111827] px-2.5 py-1.5 font-mono text-xs text-white"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] text-[#9CA3AF] mb-1">Priority</label>
+                        <select
+                          value={editPriority}
+                          onChange={(e) => setEditPriority(e.target.value as TaskItem['priority'])}
+                          className="w-full rounded-md border border-slate-700 bg-[#111827] px-2 py-1.5 text-xs text-white"
+                        >
+                          <option value="HIGH">High</option>
+                          <option value="MEDIUM">Med</option>
+                          <option value="LOW">Low</option>
+                        </select>
+                      </div>
+                      <div className="sm:col-span-3 flex items-end justify-end gap-2">
+                        <button
+                          type="button"
+                          disabled={editSaving}
+                          onClick={() => saveEdit(task)}
+                          className="inline-flex items-center gap-1 rounded-md bg-[#10B981] px-3 py-1.5 text-xs font-medium text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          <span>Save</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingId(null)}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2.5 py-1.5 text-xs text-[#9CA3AF] hover:text-white"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                          <span>Cancel</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </li>
               );
             })}
@@ -391,6 +536,7 @@ export function StudyPlannerPage({
   sessions,
   activeSession,
   remainingSec,
+  preselectedTaskId,
   onStartFocus,
   onPauseResumeFocus,
   onCompleteFocus,
@@ -399,13 +545,69 @@ export function StudyPlannerPage({
   sessions: FocusSessionItem[];
   activeSession: FocusSessionItem | null;
   remainingSec: number;
+  preselectedTaskId?: string | null;
   onStartFocus: (taskId: string | null, title: string, durationMin: number) => Promise<void>;
   onPauseResumeFocus: (session: FocusSessionItem) => Promise<void>;
   onCompleteFocus: (session: FocusSessionItem, completeTask: boolean) => Promise<void>;
 }) {
   const pendingTasks = tasks.filter((t) => t.status !== 'COMPLETED');
-  const [selectedTaskId, setSelectedTaskId] = useState<string>(pendingTasks[0]?.id || '');
-  const [customMin, setCustomMin] = useState<number>(25);
+  const [selectedTaskId, setSelectedTaskId] = useState<string>(() => {
+    const initial =
+      (preselectedTaskId ? pendingTasks.find((t) => t.id === preselectedTaskId) : null) ??
+      pendingTasks[0] ??
+      null;
+    return initial?.id || '';
+  });
+  const [customMinStr, setCustomMinStr] = useState<string>(() => {
+    const initial =
+      (preselectedTaskId ? pendingTasks.find((t) => t.id === preselectedTaskId) : null) ??
+      pendingTasks[0] ??
+      null;
+    return String(resolveFocusDurationForTask(initial, 25));
+  });
+  const explicitGeneralRef = useRef(false);
+
+  // Sync when launched from Task Manager's Focus button
+  useEffect(() => {
+    if (!preselectedTaskId) return;
+    const match = pendingTasks.find((t) => t.id === preselectedTaskId);
+    if (match) {
+      explicitGeneralRef.current = false;
+      setSelectedTaskId(match.id);
+      setCustomMinStr(String(resolveFocusDurationForTask(match, 25)));
+    }
+  }, [preselectedTaskId, tasks]);
+
+  // Keep initial selection valid when tasks arrive asynchronously after login
+  useEffect(() => {
+    if (explicitGeneralRef.current) return;
+    if (selectedTaskId && pendingTasks.some((t) => t.id === selectedTaskId)) {
+      return;
+    }
+    const fallbackTask = pendingTasks[0] ?? null;
+    if (fallbackTask) {
+      setSelectedTaskId(fallbackTask.id);
+      setCustomMinStr(String(resolveFocusDurationForTask(fallbackTask, 25)));
+    } else if (selectedTaskId) {
+      setSelectedTaskId('');
+      setCustomMinStr('25');
+    }
+  }, [pendingTasks, selectedTaskId]);
+
+  const selectedTask = pendingTasks.find((t) => t.id === selectedTaskId) ?? null;
+  const customMin = clampFocusDuration(customMinStr, 25);
+
+  const handleTaskSelectionChange = (nextId: string) => {
+    setSelectedTaskId(nextId);
+    if (!nextId) {
+      explicitGeneralRef.current = true;
+      setCustomMinStr('25');
+      return;
+    }
+    explicitGeneralRef.current = false;
+    const chosen = pendingTasks.find((t) => t.id === nextId) ?? null;
+    setCustomMinStr(String(resolveFocusDurationForTask(chosen, 25)));
+  };
 
   const mins = Math.floor(remainingSec / 60);
   const secs = remainingSec % 60;
@@ -414,57 +616,82 @@ export function StudyPlannerPage({
     <div className="space-y-6">
       <Panel
         title="Focused Study & Deep Work Session"
-        subtitle="Synchronized across devices; completed sessions log productive minutes and update your Discipline Score"
+        subtitle="Synchronized across devices; completed sessions log productive minutes and update your Discipline Score & A* schedule"
       >
         {activeSession ? (
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 rounded-xl border border-slate-800 bg-[#080B12] p-6">
-            <div>
-              <div className="text-xs font-mono text-[#10B981]">
-                {activeSession.status} · Planned {activeSession.plannedDurationMin}m
-              </div>
-              <h3 className="mt-1 text-xl font-bold text-white">{activeSession.title}</h3>
-              <div className="mt-3 font-mono text-5xl font-bold tracking-tight text-[#F9FAFB] tabular-nums">
-                {String(mins).padStart(2, '0')}:{String(secs).padStart(2, '0')}
-              </div>
-            </div>
-
-            <div className="flex flex-wrap gap-3">
-              <button
-                type="button"
-                onClick={() => onPauseResumeFocus(activeSession)}
-                className="inline-flex items-center gap-2 rounded-lg border border-slate-700 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-800"
-              >
-                {activeSession.status === 'PAUSED' ? (
-                  <>
-                    <Play className="h-4 w-4 text-[#10B981]" />
-                    <span>Resume</span>
-                  </>
-                ) : (
-                  <>
-                    <Pause className="h-4 w-4 text-[#F59E0B]" />
-                    <span>Pause</span>
-                  </>
+          <div className="space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 rounded-xl border border-slate-800 bg-[#080B12] p-6">
+              <div>
+                <div className="text-xs font-mono text-[#10B981]">
+                  {activeSession.status} · Planned {activeSession.plannedDurationMin}m
+                </div>
+                <h3 className="mt-1 text-xl font-bold text-white">{activeSession.title}</h3>
+                <div className="mt-3 font-mono text-5xl font-bold tracking-tight text-[#F9FAFB] tabular-nums">
+                  {String(mins).padStart(2, '0')}:{String(secs).padStart(2, '0')}
+                </div>
+                {remainingSec === 0 && (
+                  <p className="mt-2 text-xs font-medium text-[#10B981]">
+                    Planned focus block complete — click Complete Session to record progress.
+                  </p>
                 )}
-              </button>
+              </div>
 
-              <button
-                type="button"
-                onClick={() => onCompleteFocus(activeSession, Boolean(activeSession.taskId))}
-                className="inline-flex items-center gap-2 rounded-lg bg-[#10B981] px-4 py-2.5 text-sm font-medium text-slate-950 hover:bg-emerald-400"
-              >
-                <CheckCircle2 className="h-4 w-4" />
-                <span>Complete Session</span>
-              </button>
+              <div className="flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  onClick={() => onPauseResumeFocus(activeSession)}
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-700 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-800"
+                >
+                  {activeSession.status === 'PAUSED' ? (
+                    <>
+                      <Play className="h-4 w-4 text-[#10B981]" />
+                      <span>Resume</span>
+                    </>
+                  ) : (
+                    <>
+                      <Pause className="h-4 w-4 text-[#F59E0B]" />
+                      <span>Pause</span>
+                    </>
+                  )}
+                </button>
 
-              <button
-                type="button"
-                onClick={() => onCompleteFocus(activeSession, false)}
-                className="inline-flex items-center gap-2 rounded-lg border border-slate-700 px-4 py-2.5 text-sm text-[#9CA3AF] hover:text-white"
-              >
-                <Square className="h-4 w-4" />
-                <span>Stop</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => onCompleteFocus(activeSession, Boolean(activeSession.taskId))}
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#10B981] px-4 py-2.5 text-sm font-medium text-slate-950 hover:bg-emerald-400"
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  <span>Complete Session</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onCompleteFocus(activeSession, false)}
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-700 px-4 py-2.5 text-sm text-[#9CA3AF] hover:text-white"
+                >
+                  <Square className="h-4 w-4" />
+                  <span>Stop</span>
+                </button>
+              </div>
             </div>
+
+            {selectedTask && activeSession.taskId !== selectedTask.id && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-blue-500/30 bg-blue-500/5 px-4 py-3">
+                <div className="text-xs text-[#D1D5DB]">
+                  Queued from Task Manager:{' '}
+                  <span className="font-semibold text-white">{selectedTask.title}</span>{' '}
+                  <span className="font-mono text-[#93C5FD]">({customMin}m)</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onStartFocus(selectedTask.id, selectedTask.title, customMin)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#3B82F6] px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-500 whitespace-nowrap"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  <span>Switch & Start {customMin}m Focus</span>
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <div className="space-y-4">
@@ -476,28 +703,36 @@ export function StudyPlannerPage({
                 <select
                   id="focus-task-select"
                   value={selectedTaskId}
-                  onChange={(e) => setSelectedTaskId(e.target.value)}
+                  onChange={(e) => handleTaskSelectionChange(e.target.value)}
                   className="w-full rounded-lg border border-slate-700 bg-[#080B12] px-3 py-2 text-sm text-white"
                 >
                   <option value="">General Deep Study Block</option>
-                  {pendingTasks.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.title} ({t.priority} · {t.estimatedMinutes}m)
-                    </option>
-                  ))}
+                  {pendingTasks.map((t) => {
+                    const rem = getTaskRemainingMinutes(t);
+                    return (
+                      <option key={t.id} value={t.id}>
+                        {t.title} ({t.priority} · {rem}m left of {t.estimatedMinutes}m)
+                      </option>
+                    );
+                  })}
                 </select>
+                {selectedTask && (
+                  <p className="mt-1.5 text-xs text-[#9CA3AF] font-mono">
+                    Task duration: {getTaskRemainingMinutes(selectedTask)}m remaining / {selectedTask.estimatedMinutes}m planned
+                  </p>
+                )}
               </div>
 
               <div>
                 <label htmlFor="focus-custom-min" className="block text-xs text-[#9CA3AF] mb-1">
-                  Duration (minutes)
+                  Duration (minutes, 5–480)
                 </label>
                 <div className="flex flex-wrap items-center gap-2">
-                  {[15, 25, 45, 60].map((m) => (
+                  {DURATION_CHIPS.map((m) => (
                     <button
                       key={m}
                       type="button"
-                      onClick={() => setCustomMin(m)}
+                      onClick={() => setCustomMinStr(String(m))}
                       className={`rounded-lg px-3 py-2 font-mono text-xs tabular-nums ${
                         customMin === m
                           ? 'bg-[#3B82F6] text-white'
@@ -511,9 +746,10 @@ export function StudyPlannerPage({
                     id="focus-custom-min"
                     type="number"
                     min={5}
-                    max={180}
-                    value={customMin}
-                    onChange={(e) => setCustomMin(Math.max(5, Number(e.target.value) || 25))}
+                    max={480}
+                    value={customMinStr}
+                    onChange={(e) => setCustomMinStr(e.target.value)}
+                    onBlur={() => setCustomMinStr(String(clampFocusDuration(customMinStr, 25)))}
                     className="w-20 rounded-lg border border-slate-700 bg-[#080B12] px-2.5 py-2 font-mono text-xs text-white"
                   />
                 </div>
@@ -523,10 +759,9 @@ export function StudyPlannerPage({
             <button
               type="button"
               onClick={() => {
-                const chosen = pendingTasks.find((t) => t.id === selectedTaskId);
                 onStartFocus(
-                  chosen?.id ?? null,
-                  chosen?.title || 'Focused Study Session',
+                  selectedTask?.id ?? null,
+                  selectedTask?.title || 'Focused Study Session',
                   customMin
                 );
               }}

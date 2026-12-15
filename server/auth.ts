@@ -158,6 +158,9 @@ export async function upsertUserFromVerifiedIdentity(identity: {
         where: { id: byEmail.id },
         data: {
           lastLoginAt: new Date(),
+          ...(!identity.isPreview && byEmail.isDemoAccount
+            ? { firebaseUid: identity.uid, isDemoAccount: false }
+            : {}),
           ...(isInitialAdmin ? { role: 'ADMIN' } : {}),
         },
         include: { profile: true, settings: true, interventionSettings: true },

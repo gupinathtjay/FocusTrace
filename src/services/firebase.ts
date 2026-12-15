@@ -2,19 +2,24 @@ import { getApp, getApps, initializeApp } from 'firebase/app';
 import {
   browserLocalPersistence,
   browserSessionPersistence,
+  createUserWithEmailAndPassword,
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
   inMemoryPersistence,
+  sendPasswordResetEmail,
   setPersistence,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
   signOut,
+  updateProfile,
   type User,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   buildRedirectCancelledFeedback,
+  classifyEmailAuthError,
   classifyGoogleSignInFailure,
   collectAuthDiagnostics,
   type AuthDiagnosticReport,
@@ -127,6 +132,14 @@ export type GoogleSignInResult =
   | { status: 'signed_in'; user: User; idToken: string }
   | { status: 'redirecting'; feedback: AuthUiFeedback }
   | { status: 'cancelled'; feedback: AuthUiFeedback }
+  | { status: 'error'; feedback: AuthUiFeedback };
+
+export type EmailAuthResult =
+  | { status: 'signed_in'; user: User; idToken: string; displayName?: string }
+  | { status: 'error'; feedback: AuthUiFeedback };
+
+export type PasswordResetResult =
+  | { status: 'sent'; feedback: AuthUiFeedback }
   | { status: 'error'; feedback: AuthUiFeedback };
 
 export type RedirectResolutionResult =
@@ -267,6 +280,90 @@ export async function signInWithGoogleSmart(): Promise<GoogleSignInResult> {
     return await inFlightSignIn;
   } finally {
     inFlightSignIn = null;
+  }
+}
+
+export async function signUpWithEmailPassword(
+  email: string,
+  password: string,
+  displayName?: string
+): Promise<EmailAuthResult> {
+  await persistenceReadyPromise;
+  logFirebaseAuthDiagnostics('email_signup_attempt');
+  try {
+    const credential = await createUserWithEmailAndPassword(firebaseAuth, email.trim(), password);
+    const cleanName = displayName?.trim();
+    if (cleanName) {
+      await updateProfile(credential.user, { displayName: cleanName }).catch(() => {});
+    }
+    const idToken = await credential.user.getIdToken(true);
+    logFirebaseAuthDiagnostics('email_signup_success', { uid: credential.user.uid });
+    return {
+      status: 'signed_in',
+      user: credential.user,
+      idToken,
+      displayName: cleanName || credential.user.displayName || undefined,
+    };
+  } catch (err) {
+    const feedback = classifyEmailAuthError(err, 'signup');
+    logFirebaseAuthDiagnostics(
+      'email_signup_error',
+      { code: feedback.code, rawMessage: err instanceof Error ? err.message : String(err) },
+      'warn'
+    );
+    return { status: 'error', feedback };
+  }
+}
+
+export async function signInWithEmailPassword(
+  email: string,
+  password: string
+): Promise<EmailAuthResult> {
+  await persistenceReadyPromise;
+  logFirebaseAuthDiagnostics('email_signin_attempt');
+  try {
+    const credential = await signInWithEmailAndPassword(firebaseAuth, email.trim(), password);
+    const idToken = await credential.user.getIdToken();
+    logFirebaseAuthDiagnostics('email_signin_success', { uid: credential.user.uid });
+    return {
+      status: 'signed_in',
+      user: credential.user,
+      idToken,
+      displayName: credential.user.displayName || undefined,
+    };
+  } catch (err) {
+    const feedback = classifyEmailAuthError(err, 'signin');
+    logFirebaseAuthDiagnostics(
+      'email_signin_error',
+      { code: feedback.code, rawMessage: err instanceof Error ? err.message : String(err) },
+      'warn'
+    );
+    return { status: 'error', feedback };
+  }
+}
+
+export async function sendFirebasePasswordReset(email: string): Promise<PasswordResetResult> {
+  await persistenceReadyPromise;
+  logFirebaseAuthDiagnostics('password_reset_attempt');
+  try {
+    await sendPasswordResetEmail(firebaseAuth, email.trim());
+    return {
+      status: 'sent',
+      feedback: {
+        tone: 'info',
+        title: 'Password reset email sent',
+        message: `Check ${email.trim()} for your Firebase password reset link.`,
+        suggestion: 'If it does not appear within a minute, check your spam folder.',
+      },
+    };
+  } catch (err) {
+    const feedback = classifyEmailAuthError(err, 'reset');
+    logFirebaseAuthDiagnostics(
+      'password_reset_error',
+      { code: feedback.code, rawMessage: err instanceof Error ? err.message : String(err) },
+      'warn'
+    );
+    return { status: 'error', feedback };
   }
 }
 

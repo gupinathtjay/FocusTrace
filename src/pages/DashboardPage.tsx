@@ -14,6 +14,7 @@ import type {
   TaskMetrics,
 } from '../types/focustrace';
 import { formatMinutesHuman } from '../utils/calculations';
+import { resolveFocusDurationForTask } from '../utils/taskScheduling';
 
 export function DashboardPage({
   user,
@@ -57,6 +58,16 @@ export function DashboardPage({
   const todayRoutine = routines[0] ?? null;
   const pendingTasks = tasks.filter((t) => t.status !== 'COMPLETED');
   const reminders = pendingTasks.filter((t) => t.deadline).slice(0, 4);
+  const focusTargetTask =
+    (latestAstar?.recommendedTaskId
+      ? pendingTasks.find((t) => t.id === latestAstar.recommendedTaskId)
+      : null) ??
+    pendingTasks[0] ??
+    null;
+  const quickFocusMin = resolveFocusDurationForTask(
+    focusTargetTask,
+    latestAstar?.suggestedSessionMin || 25
+  );
 
   const trendLabels = dailySeries.length > 0 ? dailySeries.map((d) => d.dateKey.slice(5)) : ['Today'];
   const trendProductive =
@@ -95,15 +106,15 @@ export function DashboardPage({
             type="button"
             onClick={() =>
               onStartFocus(
-                pendingTasks[0]?.id ?? null,
-                pendingTasks[0]?.title || 'Deep Focus Sprint',
-                25
+                focusTargetTask?.id ?? null,
+                focusTargetTask?.title || 'Deep Focus Sprint',
+                quickFocusMin
               )
             }
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#111827] px-4 py-2 text-sm font-medium text-[#F9FAFB] hover:border-slate-600 whitespace-nowrap shrink-0"
           >
             <Clock className="h-4 w-4 text-[#10B981]" />
-            <span>Start 25m Focus</span>
+            <span>Start {quickFocusMin}m Focus</span>
           </button>
         </div>
       </div>
