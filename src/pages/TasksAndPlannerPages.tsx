@@ -1,5 +1,20 @@
-import { useEffect, useRef, useState } from 'react';
-import { Calendar, Check, CheckCircle2, Pause, Pencil, Play, Plus, Square, Trash2, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowUpDown,
+  Calendar,
+  Check,
+  CheckCircle2,
+  Clock,
+  Pause,
+  Pencil,
+  Play,
+  Plus,
+  RotateCcw,
+  Search,
+  Square,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { EmptyState, Panel } from '../components/common/States';
 import type { FocusSessionItem, TaskItem, TaskMetrics } from '../types/focustrace';
 import { formatMinutesHuman } from '../utils/calculations';
@@ -10,7 +25,27 @@ import {
   resolveFocusDurationForTask,
 } from '../utils/taskScheduling';
 
-const DURATION_CHIPS = [15, 25, 45, 60, 90] as const;
+const DURATION_CHIPS = [15, 25, 45, 60, 90, 120] as const;
+
+const PRIORITY_RANK: Record<string, number> = {
+  CRITICAL: 0,
+  HIGH: 1,
+  MEDIUM: 2,
+  LOW: 3,
+};
+
+function priorityBadgeStyle(priority: string): string {
+  switch (priority) {
+    case 'CRITICAL':
+      return 'border-rose-500/40 bg-rose-500/15 text-rose-300';
+    case 'HIGH':
+      return 'border-amber-500/40 bg-amber-500/15 text-amber-300';
+    case 'MEDIUM':
+      return 'border-blue-500/40 bg-blue-500/15 text-blue-300';
+    default:
+      return 'border-slate-700 bg-slate-800/80 text-[#9CA3AF]';
+  }
+}
 
 export function TaskManagerPage({
   tasks,
@@ -34,20 +69,32 @@ export function TaskManagerPage({
     estimatedMinutes: number;
     deadline?: string | null;
     scheduledDate?: string;
+    preferredStartTime?: string | null;
+    preferredEndTime?: string | null;
   }) => Promise<void>;
   onToggleTask: (task: TaskItem) => Promise<void>;
   onUpdateTask: (id: string, patch: Partial<TaskItem>) => Promise<void>;
   onDeleteTask: (id: string) => Promise<void>;
   onFocusTask?: (task: TaskItem) => void;
 }) {
+  const todayKey = serverDateKey || new Date().toISOString().slice(0, 10);
+
   const [filter, setFilter] = useState<'today' | 'upcoming' | 'completed' | 'overdue' | 'calendar'>('today');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [priorityFilter, setPriorityFilter] = useState<'ALL' | TaskItem['priority']>('ALL');
+  const [categoryFilter, setCategoryFilter] = useState<'ALL' | TaskItem['category']>('ALL');
+  const [sortBy, setSortBy] = useState<'priority' | 'deadline' | 'duration' | 'created'>('priority');
+
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState<TaskItem['category']>('study');
   const [taskNature, setTaskNature] = useState<TaskItem['taskNature']>('MANDATORY');
   const [priority, setPriority] = useState<TaskItem['priority']>('HIGH');
   const [estimatedMinutesStr, setEstimatedMinutesStr] = useState('45');
+  const [scheduledDate, setScheduledDate] = useState(todayKey);
   const [deadlineTime, setDeadlineTime] = useState('');
+  const [preferredStartTime, setPreferredStartTime] = useState('');
+  const [preferredEndTime, setPreferredEndTime] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   // Inline task editing state
@@ -56,24 +103,60 @@ export function TaskManagerPage({
   const [editMinutesStr, setEditMinutesStr] = useState('45');
   const [editPriority, setEditPriority] = useState<TaskItem['priority']>('HIGH');
   const [editNature, setEditNature] = useState<TaskItem['taskNature']>('MANDATORY');
+  const [editPreferredStart, setEditPreferredStart] = useState('');
+  const [editPreferredEnd, setEditPreferredEnd] = useState('');
   const [editSaving, setEditSaving] = useState(false);
 
-  const todayKey = serverDateKey || new Date().toISOString().slice(0, 10);
+  useEffect(() => {
+    setScheduledDate(todayKey);
+  }, [todayKey]);
+
   const nowMs = Date.now();
 
-  const filteredTasks = tasks.filter((t) => {
-    if (filter === 'completed') return t.status === 'COMPLETED';
-    if (filter === 'overdue') {
-      return (
-        t.status !== 'COMPLETED' &&
-        t.taskNature !== 'OPTIONAL' &&
-        ((t.deadline && new Date(t.deadline).getTime() < nowMs) || t.scheduledDate < todayKey)
-      );
-    }
-    if (filter === 'upcoming') return t.scheduledDate > todayKey && t.status !== 'COMPLETED';
-    if (filter === 'today') return t.scheduledDate <= todayKey || t.status !== 'COMPLETED';
-    return true;
-  });
+  const filteredTasks = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const list = tasks.filter((t) => {
+      if (filter === 'completed' && t.status !== 'COMPLETED') return false;
+      if (filter === 'overdue') {
+        const isOver =
+          t.status !== 'COMPLETED' &&
+          t.taskNature !== 'OPTIONAL' &&
+          ((t.deadline && new Date(t.deadline).getTime() < nowMs) || t.scheduledDate < todayKey);
+        if (!isOver) return false;
+      }
+      if (filter === 'upcoming' && !(t.scheduledDate > todayKey && t.status !== 'COMPLETED')) {
+        return false;
+      }
+      if (filter === 'today' && !(t.scheduledDate <= todayKey || t.status !== 'COMPLETED')) {
+        return false;
+      }
+      if (priorityFilter !== 'ALL' && t.priority !== priorityFilter) return false;
+      if (categoryFilter !== 'ALL' && t.category !== categoryFilter) return false;
+      if (q) {
+        const hay = `${t.title} ${t.description || ''} ${t.category} ${t.priority}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    return [...list].sort((a, b) => {
+      // Completed tasks sink when viewing active tabs
+      if (a.status === 'COMPLETED' && b.status !== 'COMPLETED') return 1;
+      if (a.status !== 'COMPLETED' && b.status === 'COMPLETED') return -1;
+
+      if (sortBy === 'priority') {
+        const diff = (PRIORITY_RANK[a.priority] ?? 9) - (PRIORITY_RANK[b.priority] ?? 9);
+        if (diff !== 0) return diff;
+      } else if (sortBy === 'deadline') {
+        const da = a.deadline ? new Date(a.deadline).getTime() : Number.MAX_SAFE_INTEGER;
+        const db = b.deadline ? new Date(b.deadline).getTime() : Number.MAX_SAFE_INTEGER;
+        if (da !== db) return da - db;
+      } else if (sortBy === 'duration') {
+        if (a.estimatedMinutes !== b.estimatedMinutes) return b.estimatedMinutes - a.estimatedMinutes;
+      }
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+    });
+  }, [tasks, filter, priorityFilter, categoryFilter, searchQuery, sortBy, todayKey, nowMs]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -82,9 +165,10 @@ export function TaskManagerPage({
     setEstimatedMinutesStr(String(durationMin));
     setSubmitting(true);
     try {
+      const targetDate = scheduledDate || todayKey;
       let deadlineIso: string | null = null;
       if (deadlineTime) {
-        const dt = new Date(`${todayKey}T${deadlineTime}:00`);
+        const dt = new Date(`${targetDate}T${deadlineTime}:00`);
         if (!Number.isNaN(dt.getTime())) deadlineIso = dt.toISOString();
       }
       await onCreateTask({
@@ -95,11 +179,15 @@ export function TaskManagerPage({
         priority,
         estimatedMinutes: durationMin,
         deadline: deadlineIso,
-        scheduledDate: todayKey,
+        scheduledDate: targetDate,
+        preferredStartTime: preferredStartTime || null,
+        preferredEndTime: preferredEndTime || null,
       });
       setTitle('');
       setDescription('');
       setDeadlineTime('');
+      setPreferredStartTime('');
+      setPreferredEndTime('');
     } finally {
       setSubmitting(false);
     }
@@ -111,6 +199,8 @@ export function TaskManagerPage({
     setEditMinutesStr(String(task.estimatedMinutes));
     setEditPriority(task.priority);
     setEditNature(task.taskNature);
+    setEditPreferredStart(task.preferredStartTime || '');
+    setEditPreferredEnd(task.preferredEndTime || '');
   };
 
   const saveEdit = async (task: TaskItem) => {
@@ -123,6 +213,8 @@ export function TaskManagerPage({
         estimatedMinutes: nextEst,
         priority: editPriority,
         taskNature: editNature,
+        preferredStartTime: editPreferredStart || null,
+        preferredEndTime: editPreferredEnd || null,
       });
       setEditingId(null);
     } finally {
@@ -161,9 +253,12 @@ export function TaskManagerPage({
       </div>
 
       {/* Create Task Form */}
-      <Panel title="Create Synchronized Task" subtitle="Tasks sync immediately to connected PC, Android, and Browser clients and auto-update A* scheduling">
+      <Panel
+        title="Create Synchronized Task"
+        subtitle="Tasks sync across devices, accept Critical/High/Medium/Low priorities, 1–480 min durations, and optional time windows for A* optimization"
+      >
         <form onSubmit={handleCreate} className="grid grid-cols-1 md:grid-cols-12 gap-3">
-          <div className="md:col-span-5">
+          <div className="md:col-span-4">
             <label htmlFor="task-title" className="block text-xs text-[#9CA3AF] mb-1">
               Task Title
             </label>
@@ -213,7 +308,7 @@ export function TaskManagerPage({
             </select>
           </div>
 
-          <div className="md:col-span-1">
+          <div className="md:col-span-2">
             <label htmlFor="task-priority" className="block text-xs text-[#9CA3AF] mb-1">
               Priority
             </label>
@@ -221,22 +316,23 @@ export function TaskManagerPage({
               id="task-priority"
               value={priority}
               onChange={(e) => setPriority(e.target.value as TaskItem['priority'])}
-              className="w-full rounded-lg border border-slate-700 bg-[#080B12] px-2 py-2 text-sm text-white focus:border-[#3B82F6] focus:outline-none"
+              className="w-full rounded-lg border border-slate-700 bg-[#080B12] px-2.5 py-2 text-sm text-white focus:border-[#3B82F6] focus:outline-none"
             >
+              <option value="CRITICAL">Critical</option>
               <option value="HIGH">High</option>
-              <option value="MEDIUM">Med</option>
+              <option value="MEDIUM">Medium</option>
               <option value="LOW">Low</option>
             </select>
           </div>
 
           <div className="md:col-span-2">
             <label htmlFor="task-est" className="block text-xs text-[#9CA3AF] mb-1">
-              Duration (min, 5–480)
+              Duration (1–480m)
             </label>
             <input
               id="task-est"
               type="number"
-              min={5}
+              min={1}
               max={480}
               value={estimatedMinutesStr}
               onChange={(e) => setEstimatedMinutesStr(e.target.value)}
@@ -263,7 +359,7 @@ export function TaskManagerPage({
             ))}
           </div>
 
-          <div className="md:col-span-7">
+          <div className="md:col-span-4">
             <label htmlFor="task-desc" className="block text-xs text-[#9CA3AF] mb-1">
               Notes (optional)
             </label>
@@ -277,17 +373,54 @@ export function TaskManagerPage({
             />
           </div>
 
-          <div className="md:col-span-3">
+          <div className="md:col-span-2">
+            <label htmlFor="task-date" className="block text-xs text-[#9CA3AF] mb-1">
+              Target Date
+            </label>
+            <input
+              id="task-date"
+              type="date"
+              value={scheduledDate}
+              onChange={(e) => setScheduledDate(e.target.value)}
+              className="w-full rounded-lg border border-slate-700 bg-[#080B12] px-2.5 py-2 font-mono text-xs text-white focus:border-[#3B82F6] focus:outline-none"
+            />
+          </div>
+
+          <div className="md:col-span-2">
             <label htmlFor="task-deadline" className="block text-xs text-[#9CA3AF] mb-1">
-              Today Deadline (optional)
+              Deadline Time
             </label>
             <input
               id="task-deadline"
               type="time"
               value={deadlineTime}
               onChange={(e) => setDeadlineTime(e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-[#080B12] px-3 py-2 font-mono text-sm text-white focus:border-[#3B82F6] focus:outline-none"
+              className="w-full rounded-lg border border-slate-700 bg-[#080B12] px-2.5 py-2 font-mono text-xs text-white focus:border-[#3B82F6] focus:outline-none"
             />
+          </div>
+
+          <div className="md:col-span-2">
+            <label htmlFor="task-pref-start" className="block text-xs text-[#9CA3AF] mb-1">
+              Preferred Window
+            </label>
+            <div className="flex items-center gap-1">
+              <input
+                id="task-pref-start"
+                type="time"
+                aria-label="Preferred start time"
+                value={preferredStartTime}
+                onChange={(e) => setPreferredStartTime(e.target.value)}
+                className="w-full rounded-lg border border-slate-700 bg-[#080B12] px-1.5 py-2 font-mono text-xs text-white focus:border-[#3B82F6] focus:outline-none"
+              />
+              <input
+                id="task-pref-end"
+                type="time"
+                aria-label="Preferred end time"
+                value={preferredEndTime}
+                onChange={(e) => setPreferredEndTime(e.target.value)}
+                className="w-full rounded-lg border border-slate-700 bg-[#080B12] px-1.5 py-2 font-mono text-xs text-white focus:border-[#3B82F6] focus:outline-none"
+              />
+            </div>
           </div>
 
           <div className="md:col-span-2 flex items-end">
@@ -303,29 +436,88 @@ export function TaskManagerPage({
         </form>
       </Panel>
 
-      {/* Filter Tabs */}
-      <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-[#111827] p-1 border border-slate-800/80 w-fit">
-        {(['today', 'upcoming', 'completed', 'overdue', 'calendar'] as const).map((tab) => (
-          <button
-            key={tab}
-            type="button"
-            onClick={() => setFilter(tab)}
-            className={`rounded-md px-3.5 py-1.5 text-xs font-medium capitalize transition-colors whitespace-nowrap ${
-              filter === tab
-                ? 'bg-[#3B82F6] text-white'
-                : 'text-[#9CA3AF] hover:text-white'
-            }`}
+      {/* Filter Tabs + Search, Priority, Category & Sort Toolbar */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-[#111827] p-1 border border-slate-800/80 w-fit">
+          {(['today', 'upcoming', 'completed', 'overdue', 'calendar'] as const).map((tab) => (
+            <button
+              key={tab}
+              type="button"
+              onClick={() => setFilter(tab)}
+              className={`rounded-md px-3.5 py-1.5 text-xs font-medium capitalize transition-colors whitespace-nowrap ${
+                filter === tab ? 'bg-[#3B82F6] text-white' : 'text-[#9CA3AF] hover:text-white'
+              }`}
+            >
+              {tab}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search className="h-3.5 w-3.5 text-[#6B7280] absolute left-2.5 top-2.5" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search tasks..."
+              aria-label="Search tasks"
+              className="w-44 rounded-lg border border-slate-700 bg-[#111827] pl-8 pr-3 py-1.5 text-xs text-white placeholder:text-[#6B7280] focus:border-[#3B82F6] focus:outline-none"
+            />
+          </div>
+
+          <select
+            value={priorityFilter}
+            onChange={(e) => setPriorityFilter(e.target.value as 'ALL' | TaskItem['priority'])}
+            aria-label="Filter by priority"
+            className="rounded-lg border border-slate-700 bg-[#111827] px-2.5 py-1.5 text-xs text-white"
           >
-            {tab}
-          </button>
-        ))}
+            <option value="ALL">All Priorities</option>
+            <option value="CRITICAL">Critical</option>
+            <option value="HIGH">High</option>
+            <option value="MEDIUM">Medium</option>
+            <option value="LOW">Low</option>
+          </select>
+
+          <select
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value as 'ALL' | TaskItem['category'])}
+            aria-label="Filter by category"
+            className="rounded-lg border border-slate-700 bg-[#111827] px-2.5 py-1.5 text-xs text-white"
+          >
+            <option value="ALL">All Categories</option>
+            <option value="study">Study</option>
+            <option value="programming">Programming</option>
+            <option value="assignment">Assignment</option>
+            <option value="work">Work</option>
+            <option value="daily">Daily</option>
+          </select>
+
+          <div className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#111827] px-2 py-1">
+            <ArrowUpDown className="h-3.5 w-3.5 text-[#9CA3AF]" />
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as 'priority' | 'deadline' | 'duration' | 'created')}
+              aria-label="Sort tasks"
+              className="bg-transparent text-xs text-white focus:outline-none"
+            >
+              <option value="priority" className="bg-[#111827]">Sort: Priority</option>
+              <option value="deadline" className="bg-[#111827]">Sort: Deadline</option>
+              <option value="duration" className="bg-[#111827]">Sort: Duration</option>
+              <option value="created" className="bg-[#111827]">Sort: Newest</option>
+            </select>
+          </div>
+        </div>
       </div>
 
       {/* Task List or Calendar Breakdown */}
       {filter === 'calendar' ? (
         <Panel title="Scheduled Dates Overview" subtitle="Tasks grouped by scheduled calendar date">
           {tasks.length === 0 ? (
-            <EmptyState title="No scheduled tasks" description="Add your first task above to populate the calendar." />
+            <EmptyState
+              title="No scheduled tasks"
+              description="Add your first task above to populate the calendar."
+            />
           ) : (
             <div className="space-y-4">
               {Array.from(new Set(tasks.map((t) => t.scheduledDate)))
@@ -357,8 +549,8 @@ export function TaskManagerPage({
         </Panel>
       ) : filteredTasks.length === 0 ? (
         <EmptyState
-          title={`No ${filter} tasks`}
-          description="Create a task above or switch tabs to inspect other tasks."
+          title={`No ${filter} tasks match`}
+          description="Create a task above or adjust search/filter criteria."
         />
       ) : (
         <Panel title="Task Queue" subtitle={`${filteredTasks.length} task(s) shown`}>
@@ -384,21 +576,26 @@ export function TaskManagerPage({
                         />
                       </button>
                       <div className="min-w-0">
-                        <div
-                          className={`text-sm font-medium ${
-                            isDone ? 'line-through text-[#6B7280]' : 'text-[#F9FAFB]'
-                          }`}
-                        >
-                          {task.title}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`text-sm font-medium ${
+                              isDone ? 'line-through text-[#6B7280]' : 'text-[#F9FAFB]'
+                            }`}
+                          >
+                            {task.title}
+                          </span>
+                          <span
+                            className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${priorityBadgeStyle(
+                              task.priority
+                            )}`}
+                          >
+                            {task.priority}
+                          </span>
                         </div>
                         {task.description && (
                           <p className="mt-0.5 text-xs text-[#9CA3AF]">{task.description}</p>
                         )}
                         <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#9CA3AF] font-mono">
-                          <span className={task.priority === 'HIGH' ? 'text-[#F59E0B]' : ''}>
-                            {task.priority}
-                          </span>
-                          <span aria-hidden="true">·</span>
                           <span>{task.taskNature}</span>
                           <span aria-hidden="true">·</span>
                           <span>{task.category}</span>
@@ -406,10 +603,19 @@ export function TaskManagerPage({
                           <span>
                             {task.completedMinutes}/{task.estimatedMinutes}m
                           </span>
+                          {(task.preferredStartTime || task.preferredEndTime) && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="inline-flex items-center gap-1 text-[#93C5FD]">
+                                <Clock className="h-3 w-3" />
+                                {task.preferredStartTime || '00:00'}–{task.preferredEndTime || '23:30'}
+                              </span>
+                            </>
+                          )}
                           {task.deadline && (
                             <>
                               <span aria-hidden="true">·</span>
-                              <span>
+                              <span className="text-[#F59E0B]">
                                 Due{' '}
                                 {new Date(task.deadline).toLocaleTimeString([], {
                                   hour: '2-digit',
@@ -432,6 +638,16 @@ export function TaskManagerPage({
                         >
                           <Play className="h-3 w-3" />
                           <span>Focus {focusMin}m</span>
+                        </button>
+                      )}
+                      {isDone && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleTask(task)}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2.5 py-1 text-xs text-[#9CA3AF] hover:text-white whitespace-nowrap"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          <span>Reopen</span>
                         </button>
                       )}
                       {!isDone && (
@@ -468,7 +684,7 @@ export function TaskManagerPage({
 
                   {isEditing && (
                     <div className="ml-8 grid grid-cols-1 sm:grid-cols-12 gap-2 rounded-lg border border-slate-800 bg-[#080B12] p-3">
-                      <div className="sm:col-span-5">
+                      <div className="sm:col-span-4">
                         <label className="block text-[11px] text-[#9CA3AF] mb-1">Title</label>
                         <input
                           type="text"
@@ -478,10 +694,10 @@ export function TaskManagerPage({
                         />
                       </div>
                       <div className="sm:col-span-2">
-                        <label className="block text-[11px] text-[#9CA3AF] mb-1">Duration (m)</label>
+                        <label className="block text-[11px] text-[#9CA3AF] mb-1">Duration (1–480m)</label>
                         <input
                           type="number"
-                          min={5}
+                          min={1}
                           max={480}
                           value={editMinutesStr}
                           onChange={(e) => setEditMinutesStr(e.target.value)}
@@ -495,17 +711,35 @@ export function TaskManagerPage({
                           onChange={(e) => setEditPriority(e.target.value as TaskItem['priority'])}
                           className="w-full rounded-md border border-slate-700 bg-[#111827] px-2 py-1.5 text-xs text-white"
                         >
+                          <option value="CRITICAL">Critical</option>
                           <option value="HIGH">High</option>
-                          <option value="MEDIUM">Med</option>
+                          <option value="MEDIUM">Medium</option>
                           <option value="LOW">Low</option>
                         </select>
                       </div>
-                      <div className="sm:col-span-3 flex items-end justify-end gap-2">
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] text-[#9CA3AF] mb-1">Window Start/End</label>
+                        <div className="flex gap-1">
+                          <input
+                            type="time"
+                            value={editPreferredStart}
+                            onChange={(e) => setEditPreferredStart(e.target.value)}
+                            className="w-full rounded-md border border-slate-700 bg-[#111827] px-1 py-1 font-mono text-[11px] text-white"
+                          />
+                          <input
+                            type="time"
+                            value={editPreferredEnd}
+                            onChange={(e) => setEditPreferredEnd(e.target.value)}
+                            className="w-full rounded-md border border-slate-700 bg-[#111827] px-1 py-1 font-mono text-[11px] text-white"
+                          />
+                        </div>
+                      </div>
+                      <div className="sm:col-span-2 flex items-end justify-end gap-1.5">
                         <button
                           type="button"
                           disabled={editSaving}
                           onClick={() => saveEdit(task)}
-                          className="inline-flex items-center gap-1 rounded-md bg-[#10B981] px-3 py-1.5 text-xs font-medium text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                          className="inline-flex items-center gap-1 rounded-md bg-[#10B981] px-2.5 py-1.5 text-xs font-medium text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
                         >
                           <Check className="h-3.5 w-3.5" />
                           <span>Save</span>
@@ -513,10 +747,9 @@ export function TaskManagerPage({
                         <button
                           type="button"
                           onClick={() => setEditingId(null)}
-                          className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2.5 py-1.5 text-xs text-[#9CA3AF] hover:text-white"
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2 py-1.5 text-xs text-[#9CA3AF] hover:text-white"
                         >
                           <X className="h-3.5 w-3.5" />
-                          <span>Cancel</span>
                         </button>
                       </div>
                     </div>
@@ -616,7 +849,7 @@ export function StudyPlannerPage({
     <div className="space-y-6">
       <Panel
         title="Focused Study & Deep Work Session"
-        subtitle="Synchronized across devices; completed sessions log productive minutes and update your Discipline Score & A* schedule"
+        subtitle="Synchronized across devices; custom 1–480 minute durations automatically update your Discipline Score & A* schedule"
       >
         {activeSession ? (
           <div className="space-y-4">
@@ -688,7 +921,7 @@ export function StudyPlannerPage({
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[#3B82F6] px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-500 whitespace-nowrap"
                 >
                   <Play className="h-3.5 w-3.5" />
-                  <span>Switch & Start {customMin}m Focus</span>
+                  <span>Switch &amp; Start {customMin}m Focus</span>
                 </button>
               </div>
             )}
@@ -725,7 +958,7 @@ export function StudyPlannerPage({
 
               <div>
                 <label htmlFor="focus-custom-min" className="block text-xs text-[#9CA3AF] mb-1">
-                  Duration (minutes, 5–480)
+                  Duration (minutes, 1–480)
                 </label>
                 <div className="flex flex-wrap items-center gap-2">
                   {DURATION_CHIPS.map((m) => (
@@ -745,7 +978,7 @@ export function StudyPlannerPage({
                   <input
                     id="focus-custom-min"
                     type="number"
-                    min={5}
+                    min={1}
                     max={480}
                     value={customMinStr}
                     onChange={(e) => setCustomMinStr(e.target.value)}

@@ -97,11 +97,17 @@ export function InterventionModal({
             </button>
           </div>
           <p className="mt-3 text-sm text-[#D1D5DB]">
-            FocusTrace active temporary block is protecting your study window until{' '}
-            <span className="font-mono text-white">
-              {data.blockedUntil ? new Date(data.blockedUntil).toLocaleTimeString() : 'session end'}
-            </span>
-            .
+            {data.reason === 'WEBSITE_LIMIT_EXCEEDED' && data.websiteLimitInfo
+              ? `Daily usage limit reached on ${data.websiteLimitInfo.domain} (${data.websiteLimitInfo.usedTodayMin}m / ${data.websiteLimitInfo.dailyLimitMin}m). Strict block is protecting your remaining tasks.`
+              : (
+                <>
+                  FocusTrace active temporary block is protecting your study window until{' '}
+                  <span className="font-mono text-white">
+                    {data.blockedUntil ? new Date(data.blockedUntil).toLocaleTimeString() : 'session end'}
+                  </span>
+                  .
+                </>
+              )}
           </p>
           <div className="mt-6 flex flex-wrap gap-3">
             <button
@@ -140,7 +146,7 @@ export function InterventionModal({
       <div className="w-full max-w-2xl rounded-xl border border-slate-700/80 bg-[#111827] p-6 my-auto">
         <div className="flex items-start justify-between gap-4">
           <div>
-            <div className="flex items-center gap-2 text-xs text-[#9CA3AF] font-mono">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[#9CA3AF] font-mono">
               <span className="font-semibold text-[#3B82F6]">FocusTrace</span>
               <span aria-hidden="true">·</span>
               <span>{data.currentTime}</span>
@@ -148,6 +154,21 @@ export function InterventionModal({
               <span>{data.timeframe.replace('_', ' ')}</span>
               <span aria-hidden="true">·</span>
               <span>Level {data.strictnessLevel ?? 2}</span>
+              {data.interventionMode && (
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                    data.interventionMode === 'STRICT'
+                      ? 'bg-red-500/20 text-red-300'
+                      : data.interventionMode === 'FOCUS'
+                      ? 'bg-violet-500/20 text-violet-300'
+                      : data.interventionMode === 'TIMED_ACCESS'
+                      ? 'bg-amber-500/20 text-amber-300'
+                      : 'bg-blue-500/20 text-blue-300'
+                  }`}
+                >
+                  {data.interventionMode.replace('_', ' ')} MODE
+                </span>
+              )}
             </div>
             <h2 className="mt-1.5 text-xl font-bold text-[#F9FAFB]">
               Your daily priorities are not complete yet — {data.appName}
@@ -162,6 +183,22 @@ export function InterventionModal({
             <X className="h-5 w-5" />
           </button>
         </div>
+
+        {data.websiteLimitInfo && (
+          <div
+            className={`mt-3 rounded-lg border px-3.5 py-2.5 text-xs ${
+              data.websiteLimitInfo.exceeded
+                ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                : 'border-slate-800 bg-[#080B12] text-[#D1D5DB]'
+            }`}
+          >
+            Website budget for <span className="font-mono font-semibold text-white">{data.websiteLimitInfo.domain}</span>:{' '}
+            <span className="font-mono">{data.websiteLimitInfo.usedTodayMin}m / {data.websiteLimitInfo.dailyLimitMin}m</span> today
+            {data.websiteLimitInfo.exceeded
+              ? ' — daily limit exceeded.'
+              : ` · Timed access window: ${data.websiteLimitInfo.timedAccessMin}m`}
+          </div>
+        )}
 
         {/* Deterministic Pending Metrics */}
         {metrics && (
@@ -343,7 +380,11 @@ export function InterventionModal({
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3.5 py-2 text-sm text-[#D1D5DB] hover:bg-slate-800 whitespace-nowrap"
           >
             <Clock className="h-4 w-4" />
-            <span>Snooze ({data.snoozeDurationMin ?? 10}m)</span>
+            <span>
+              {data.websiteLimitInfo && !data.websiteLimitInfo.strictBlock
+                ? `Timed Access (${data.websiteLimitInfo.timedAccessMin}m)`
+                : `Snooze (${data.snoozeDurationMin ?? 10}m)`}
+            </span>
           </button>
 
           <button

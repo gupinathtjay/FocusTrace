@@ -1,20 +1,10 @@
-# FocusTrace — AO* Intervention Strategy Planner (`ai_engine/aostar_planner.py`)
+# FocusTrace AO* AND-OR Intervention Strategy Engine (`ai_engine/aostar_planner.py`)
 
-FocusTrace uses an authentic Python **AO\* AND-OR graph search** (`ai_engine/aostar_planner.py`) to choose the optimal bundle of productivity interventions whenever a user attempts to open a distracting application or requests strategy planning.
+## Overview
+FocusTrace runs a genuine AO* search over an explicit AND-OR graph spanning intervention actions `A–J` across **10 productivity strategy categories** (`Focus Mode`, `Strict Distraction Blocking`, `Timed Social Media Sessions`, `Pomodoro`, `Task Prioritization`, `Schedule Restructuring`, `Break Management`, `Deadline Recovery`, `Accountability Reminders`, `Daily Goal Recovery`).
 
-## Action Space (`A` – `J`)
-- **A**: Gentle reminder banner (`cost=2.0`)
-- **B**: Show remaining tasks summary (`cost=3.0`)
-- **C**: Motivational career quotation (`cost=2.5`)
-- **D**: Suggest highest-priority next task (`cost=3.5`)
-- **E**: Temporarily block distracting app (`cost=7.5` — drops at strictness 3–4)
-- **F**: Start guided focus session (`cost=5.0`)
-- **G**: Prompt to reschedule overloaded tasks (`cost=4.5`)
-- **H**: Deadline urgency alert (`cost=4.0`)
-- **I**: Quick 25-minute Pomodoro sprint (`cost=4.5`)
-- **J**: Late-night sleep protection reminder (`cost=3.0`)
-
-## AND-OR Graph & Cost Revision
-- The root problem (`INTERVENE_OPTIMALLY`) decomposes through **OR** strategy branches (`GENTLE_NUDGE`, `BALANCED_COACH`, `STRICT_GUARD`, `DEADLINE_RESCUE`, `SLEEP_SAFEGUARD`) into **AND** subtrees requiring joint execution of specific leaf actions.
-- Each branch computes dynamic utility from live context: `strictnessLevel`, `pendingTaskCount`, `overdueCount`, `closestDeadlineMin`, `distractionFrequency`, `remainingWorkMin` vs `availableTimeMin`, `historicalAcceptanceRate`, and `isLateNight`.
-- AO* propagates updated hyper-arc costs (`nodeCost + childCost - contextualUtility`) bottom-up and selects the lowest net-cost solution graph (`selectedActions`, `totalCost`, `netUtility`, and inspectable `solutionGraph`).
+## Engineering Details
+- **Multi-Signal Problem Ingestion (`POST /api/aostar/plan`)**: Combines pending/critical/overdue task counts, A* schedule feasibility & deferred count, daily distracting website minutes, exceeded `websiteLimits`, daily goal deficit (`dailyGoalTargetMin - dailyProductiveMin`), distraction frequency, late-night window, and historical intervention effectiveness.
+- **Shared-Ancestor AO* Propagation**: `update_ancestors()` uses a change-propagating FIFO queue so shared child nodes (e.g., `OR_FOCUS`) update every parent connector before selecting the optimal strategy root.
+- **All 13 Structured Outputs**: Emits `detectedProblems`, `problemSeveritySummary`, `chosenStrategy`, `selectedActions`, `stepByStepActionPlan`, `timeSavingRecommendations`, `strategyBreakdown` (all 10 categories), `executionPriorityOrder`, full interactive `solutionGraph` (`nodes` & `edges` with `selected`/`benefit`/`statusNote`), `alternatives`, `totalCost`, `netUtility`, and `executionTimeMs`.
+- **Persistence & Invalidation**: Full JSON is persisted in `AOStarPlanningResult.resultJson` and automatically flagged `outdated = true` whenever tasks, A* schedules, website categories, or website limits change.

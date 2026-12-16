@@ -5,23 +5,36 @@ import { MOTIVATIONAL_QUOTES_SEED, QUOTE_CATEGORIES } from './quotes_bank';
 
 export async function ensureReferenceSeedData(prisma: PrismaClient) {
   // 1. Seed ApplicationCategory and WebsiteCategory
-  const baseCategories = [
+  const baseAppCategories = [
     { slug: 'productive', name: 'Productive', description: 'Development, writing, research, and core work tools' },
     { slug: 'entertainment', name: 'Entertainment', description: 'Social feeds, streaming video, and leisure apps' },
     { slug: 'communication', name: 'Communication', description: 'Messaging, email, and team collaboration apps' },
     { slug: 'utility', name: 'Utility', description: 'System utilities, file managers, and settings' }
   ];
 
-  for (const cat of baseCategories) {
+  for (const cat of baseAppCategories) {
     await prisma.applicationCategory.upsert({
       where: { slug: cat.slug },
       update: { name: cat.name, description: cat.description },
       create: cat
     });
+  }
+
+  const baseWebsiteCategories = [
+    { slug: 'productive', name: 'Productive', description: 'Documentation, coding, courses, and research platforms' },
+    { slug: 'social_media', name: 'Social Media', description: 'Social networks and short-form feed sites' },
+    { slug: 'entertainment', name: 'Entertainment', description: 'Video streaming, gaming, and media sites' },
+    { slug: 'productivity', name: 'Productivity', description: 'Notes, docs, calendars, design, and planning tools' },
+    { slug: 'other', name: 'Other', description: 'General browsing and uncategorized domains' },
+    { slug: 'communication', name: 'Communication', description: 'Legacy web communication category' },
+    { slug: 'utility', name: 'Utility', description: 'Legacy web utility category' }
+  ];
+
+  for (const wcat of baseWebsiteCategories) {
     await prisma.websiteCategory.upsert({
-      where: { slug: cat.slug },
-      update: { name: cat.name, description: cat.description },
-      create: cat
+      where: { slug: wcat.slug },
+      update: { name: wcat.name, description: wcat.description },
+      create: wcat
     });
   }
 

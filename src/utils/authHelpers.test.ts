@@ -115,7 +115,7 @@ test('classifyEmailAuthError maps common Firebase email/password error codes to 
 
   const weak = classifyEmailAuthError({ code: 'auth/weak-password' }, 'signup');
   assert.equal(weak.code, 'auth/weak-password');
-  assert.match(weak.message, /6 characters/i);
+  assert.match(weak.message, /12 characters/i);
 
   const invalidEmail = classifyEmailAuthError({ code: 'auth/invalid-email' }, 'reset');
   assert.equal(invalidEmail.code, 'auth/invalid-email');
@@ -129,4 +129,5 @@ test('classifyEmailAuthError maps common Firebase email/password error codes to 
   assert.equal(notAllowed.code, 'auth/operation-not-allowed');
   assert.match(notAllowed.suggestion || '', /Firebase Console/i);
 });
+
 

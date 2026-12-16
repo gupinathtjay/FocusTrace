@@ -278,14 +278,25 @@ test('FocusTrace End-to-End Integration & Acceptance Suite', async (t) => {
     const taskId = createRes.data.task.id;
 
     // Without manually calling /api/astar/optimize, /api/astar/latest should already reflect the 37m task
-    const latestAfterCreate = await jsonFetch<{ latest: { recommendedSequence: Array<{ taskId: string; durationMin: number }>; totalWorkloadMin: number } }>('/api/astar/latest', {
+    // (in recommendedSequence during daytime, or deferredTasks if current wall-clock is past sleepWindowStart)
+    const latestAfterCreate = await jsonFetch<{
+      latest: {
+        recommendedSequence: Array<{ taskId: string; durationMin: number }>;
+        deferredTasks: Array<{ taskId: string; durationMin: number }>;
+        totalWorkloadMin: number;
+      };
+    }>('/api/astar/latest', {
       headers: { Authorization: `Bearer ${tokenA}` },
     });
     assert.equal(latestAfterCreate.status, 200);
     assert.ok(latestAfterCreate.data.latest);
-    const slotAfterCreate = latestAfterCreate.data.latest.recommendedSequence.find((s) => s.taskId === taskId);
-    assert.ok(slotAfterCreate, 'Task should appear in A* sequence automatically after creation');
-    assert.equal(slotAfterCreate.durationMin, 37);
+    const entryAfterCreate = [
+      ...latestAfterCreate.data.latest.recommendedSequence,
+      ...latestAfterCreate.data.latest.deferredTasks,
+    ].find((s) => s.taskId === taskId);
+    assert.ok(entryAfterCreate, 'Task should appear in A* output automatically after creation');
+    assert.equal(entryAfterCreate.durationMin, 37);
+    assert.equal(latestAfterCreate.data.latest.totalWorkloadMin, 37);
 
     // Edit task duration to 95m -> A* latest updates automatically
     const patchRes = await jsonFetch<{ task: { id: string; estimatedMinutes: number } }>(`/api/tasks/${taskId}`, {
@@ -296,12 +307,22 @@ test('FocusTrace End-to-End Integration & Acceptance Suite', async (t) => {
     assert.equal(patchRes.status, 200);
     assert.equal(patchRes.data.task.estimatedMinutes, 95);
 
-    const latestAfterEdit = await jsonFetch<{ latest: { recommendedSequence: Array<{ taskId: string; durationMin: number }> } }>('/api/astar/latest', {
+    const latestAfterEdit = await jsonFetch<{
+      latest: {
+        recommendedSequence: Array<{ taskId: string; durationMin: number }>;
+        deferredTasks: Array<{ taskId: string; durationMin: number }>;
+        totalWorkloadMin: number;
+      };
+    }>('/api/astar/latest', {
       headers: { Authorization: `Bearer ${tokenA}` },
     });
-    const slotAfterEdit = latestAfterEdit.data.latest.recommendedSequence.find((s) => s.taskId === taskId);
-    assert.ok(slotAfterEdit);
-    assert.equal(slotAfterEdit.durationMin, 95);
+    const entryAfterEdit = [
+      ...latestAfterEdit.data.latest.recommendedSequence,
+      ...latestAfterEdit.data.latest.deferredTasks,
+    ].find((s) => s.taskId === taskId);
+    assert.ok(entryAfterEdit);
+    assert.equal(entryAfterEdit.durationMin, 95);
+    assert.equal(latestAfterEdit.data.latest.totalWorkloadMin, 95);
 
     // Delete task -> A* latest automatically removes it
     const delRes = await jsonFetch(`/api/tasks/${taskId}`, {
@@ -310,11 +331,19 @@ test('FocusTrace End-to-End Integration & Acceptance Suite', async (t) => {
     });
     assert.equal(delRes.status, 200);
 
-    const latestAfterDel = await jsonFetch<{ latest: { recommendedSequence: Array<{ taskId: string }> } }>('/api/astar/latest', {
+    const latestAfterDel = await jsonFetch<{
+      latest: {
+        recommendedSequence: Array<{ taskId: string }>;
+        deferredTasks: Array<{ taskId: string }>;
+      };
+    }>('/api/astar/latest', {
       headers: { Authorization: `Bearer ${tokenA}` },
     });
     assert.equal(
-      latestAfterDel.data.latest.recommendedSequence.some((s) => s.taskId === taskId),
+      [
+        ...latestAfterDel.data.latest.recommendedSequence,
+        ...latestAfterDel.data.latest.deferredTasks,
+      ].some((s) => s.taskId === taskId),
       false
     );
   });
@@ -364,5 +393,135 @@ test('FocusTrace End-to-End Integration & Acceptance Suite', async (t) => {
     assert.equal(completeRes.data.session.status, 'COMPLETED');
     assert.equal(completeRes.data.session.actualDurationSec, 180);
   });
+
+  await t.test('Test J: Website sync, inline category override, range dashboard & strict limit enforcement', async () => {
+    const syncRes = await jsonFetch<{ inserted: number; deduplicated: number }>('/api/websites/sync', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({
+        visits: [
+          {
+            domain: 'https://www.youtube.com/watch?v=test',
+            durationSec: 2400,
+            visitCount: 3,
+            trackingSource: 'CHROME_EXTENSION',
+            confidence: 'MEASURED',
+            dedupKey: `testj-yt-${Date.now()}`,
+          },
+          {
+            domain: 'github.com',
+            durationSec: 1800,
+            visitCount: 4,
+            trackingSource: 'ANDROID_FOCUS_BROWSER',
+            confidence: 'MEASURED',
+            dedupKey: `testj-gh-${Date.now()}`,
+          },
+        ],
+      }),
+    });
+    assert.equal(syncRes.status, 201);
+    assert.equal(syncRes.data.inserted, 2);
+
+    // Override youtube.com -> other, then restore to entertainment
+    const catRes = await jsonFetch<{ domain: string; categorySlug: string; isDistracting: boolean }>(
+      '/api/websites/category',
+      {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${tokenA}` },
+        body: JSON.stringify({ domain: 'youtube.com', categorySlug: 'entertainment' }),
+      }
+    );
+    assert.equal(catRes.status, 200);
+    assert.equal(catRes.data.isDistracting, true);
+
+    // Query weekly dashboard
+    const webDash = await jsonFetch<{ dashboard: { kpis: { totalWebsiteTimeMin: number }; websites: Array<{ domain: string }> } }>(
+      '/api/websites?range=weekly',
+      { headers: { Authorization: `Bearer ${tokenA}` } }
+    );
+    assert.equal(webDash.status, 200);
+    assert.ok(webDash.data.dashboard.kpis.totalWebsiteTimeMin >= 70);
+    assert.ok(webDash.data.dashboard.websites.some((w) => w.domain === 'youtube.com'));
+
+    // Create strict website limit below current 40m youtube usage -> intervention hard blocks
+    const limRes = await jsonFetch<{ limit: { id: string; domain: string } }>('/api/website-limits', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({
+        domain: 'youtube.com',
+        dailyLimitMin: 20,
+        timedAccessMin: 10,
+        strictBlock: true,
+        enabled: true,
+      }),
+    });
+    assert.equal(limRes.status, 201);
+
+    const blockedAttempt = await jsonFetch<{ intervene: boolean; blocked: boolean; reason: string; interventionMode: string }>(
+      '/api/interventions/attempt',
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tokenA}` },
+        body: JSON.stringify({ appName: 'youtube.com', forceDistinctAttempt: true }),
+      }
+    );
+    assert.equal(blockedAttempt.status, 200);
+    assert.equal(blockedAttempt.data.intervene, true);
+    assert.equal(blockedAttempt.data.blocked, true);
+    assert.equal(blockedAttempt.data.reason, 'WEBSITE_LIMIT_EXCEEDED');
+    assert.equal(blockedAttempt.data.interventionMode, 'STRICT');
+
+    await jsonFetch(`/api/website-limits/${limRes.data.limit.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+  });
+
+  await t.test('Test K: AO* persists all 13 structured outputs and marks outdated on task updates', async () => {
+    const planRes = await jsonFetch<{
+      result: {
+        strategyBreakdown: unknown[];
+        detectedProblems: unknown[];
+        solutionGraph: { nodes: unknown[]; edges: unknown[] };
+        stepByStepActionPlan: unknown[];
+      };
+    }>('/api/aostar/plan', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({ strictnessLevel: 2, overrideHour24: 15 }),
+    });
+    assert.equal(planRes.status, 200);
+    assert.equal(planRes.data.result.strategyBreakdown.length, 10);
+    assert.ok(planRes.data.result.solutionGraph.nodes.length >= 6);
+    assert.ok(planRes.data.result.stepByStepActionPlan.length >= 1);
+
+    const latestBefore = await jsonFetch<{
+      latest: { outdated: boolean; strategyBreakdown: unknown[]; chosenStrategy: string };
+    }>('/api/aostar/latest', {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    assert.equal(latestBefore.status, 200);
+    assert.equal(latestBefore.data.latest.outdated, false);
+    assert.equal(latestBefore.data.latest.strategyBreakdown.length, 10);
+
+    // Mutate tasks -> persisted AO* strategy is marked outdated
+    const tempTask = await jsonFetch<{ task: { id: string } }>('/api/tasks', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({ title: 'Invalidate AO* Trigger', priority: 'CRITICAL', estimatedMinutes: 25 }),
+    });
+    assert.equal(tempTask.status, 201);
+
+    const latestAfter = await jsonFetch<{ latest: { outdated: boolean } }>('/api/aostar/latest', {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    assert.equal(latestAfter.data.latest.outdated, true);
+
+    await jsonFetch(`/api/tasks/${tempTask.data.task.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+  });
 });
+
 

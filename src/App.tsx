@@ -3,14 +3,20 @@ import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import {
   AlertCircle,
   ArrowRight,
+  Check,
   CheckCircle2,
   Cpu,
+  Eye,
+  EyeOff,
   Info,
+  KeyRound,
   Laptop,
   Loader2,
   Lock,
   Mail,
+  MailCheck,
   Network,
+  RefreshCw,
   Shield,
   User,
   X,
@@ -49,17 +55,34 @@ import {
   setAuthToken,
 } from './services/api';
 import {
+  applyEmailActionOobCode,
+  completeResetPasswordWithCode,
   firebaseAuth,
   logFirebaseAuthDiagnostics,
+  reloadFirebaseVerificationStatus,
   resolveGoogleRedirectSignIn,
   sendFirebasePasswordReset,
+  sendFirebaseVerificationEmail,
   signInWithEmailPassword,
   signInWithGoogleRedirectFallback,
   signInWithGoogleSmart,
   signOutFirebase,
   signUpWithEmailPassword,
+  verifyResetPasswordCode,
 } from './services/firebase';
-import { classifyGoogleSignInFailure, type AuthUiFeedback } from './utils/authHelpers';
+import {
+  deleteTaskFromFirestore,
+  subscribeToVerifiedUserTasks,
+  syncScheduleSnapshotToFirestore,
+  syncTaskToFirestore,
+  syncUserProfileToFirestore,
+  syncUserSettingsToFirestore,
+} from './services/firestoreSync';
+import {
+  classifyGoogleSignInFailure,
+  validateStrongPassword,
+  type AuthUiFeedback,
+} from './utils/authHelpers';
 import { computeSessionElapsedSec, computeSessionRemainingSec } from './utils/taskScheduling';
 import {
   connectFocusTraceSocket,
@@ -81,17 +104,29 @@ import type {
   TaskMetrics,
   UserInterventionSettings,
   UserSettings,
+  WebsiteCategorySlug,
+  WebsiteDashboardPayload,
+  WebsiteLimitItem,
 } from './types/focustrace';
 
 export default function App() {
   const [user, setUser] = useState<FocusTraceUser | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
-  const [signInPending, setSignInPending] = useState<'google' | 'redirect' | 'email' | 'preview' | null>(null);
+  const [signInPending, setSignInPending] = useState<
+    'google' | 'redirect' | 'email' | 'preview' | 'verify_check' | 'verify_resend' | null
+  >(null);
   const [authFeedback, setAuthFeedback] = useState<AuthUiFeedback | null>(null);
   const [authMode, setAuthMode] = useState<'signin' | 'signup' | 'reset'>('signin');
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
+  const [authConfirmPassword, setAuthConfirmPassword] = useState('');
   const [authDisplayName, setAuthDisplayName] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [unverifiedFirebaseUser, setUnverifiedFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [verifyResendCooldown, setVerifyResendCooldown] = useState(0);
+  const [resetOobCode, setResetOobCode] = useState<string | null>(null);
+  const [resetAccountEmail, setResetAccountEmail] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<NavSection>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -114,6 +149,10 @@ export default function App() {
   const [websites, setWebsites] = useState<
     Array<{ domain: string; categorySlug: string; totalSec: number; visits: number; isDistracting: boolean }>
   >([]);
+  const [websiteDashboard, setWebsiteDashboard] = useState<WebsiteDashboardPayload | null>(null);
+  const [websiteRange, setWebsiteRange] = useState<'daily' | 'weekly' | 'monthly' | 'custom'>('daily');
+  const [customWebStart, setCustomWebStart] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [customWebEnd, setCustomWebEnd] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [activityLogs, setActivityLogs] = useState<
     Array<{
       id: string;
@@ -158,6 +197,26 @@ export default function App() {
   const loadInFlightRef = useRef<Promise<void> | null>(null);
   const socketRefreshTimerRef = useRef<number | null>(null);
 
+  const fetchWebsitesDashboard = useCallback(
+    async (
+      nextRange: 'daily' | 'weekly' | 'monthly' | 'custom' = websiteRange,
+      start = customWebStart,
+      end = customWebEnd
+    ) => {
+      const qs =
+        nextRange === 'custom'
+          ? `range=custom&start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`
+          : `range=${nextRange}`;
+      const res = await apiRequest<{
+        websites: typeof websites;
+        dashboard?: WebsiteDashboardPayload;
+      }>(`/api/websites?${qs}`);
+      setWebsites(res.websites);
+      if (res.dashboard) setWebsiteDashboard(res.dashboard);
+    },
+    [websiteRange, customWebStart, customWebEnd]
+  );
+
   const loadWorkspaceData = useCallback(async () => {
     if (loadInFlightRef.current) {
       return loadInFlightRef.current;
@@ -165,6 +224,10 @@ export default function App() {
     const run = (async () => {
       setLoadingWorkspace(true);
       try {
+        const webQs =
+          websiteRange === 'custom'
+            ? `range=custom&start=${encodeURIComponent(customWebStart)}&end=${encodeURIComponent(customWebEnd)}`
+            : `range=${websiteRange}`;
         const [
           tasksRes,
           discRes,
@@ -186,7 +249,7 @@ export default function App() {
             history: Array<{ dateKey: string; disciplineScore: number }>;
           }>('/api/discipline'),
           apiRequest<{ applications: ApplicationItem[] }>('/api/applications'),
-          apiRequest<{ websites: typeof websites }>('/api/websites'),
+          apiRequest<{ websites: typeof websites; dashboard?: WebsiteDashboardPayload }>(`/api/websites?${webQs}`),
           apiRequest<{
             logs: typeof activityLogs;
             summary: typeof activitySummary;
@@ -209,6 +272,7 @@ export default function App() {
         setDisciplineHistory(discRes.history);
         setApplications(appsRes.applications);
         setWebsites(sitesRes.websites);
+        if (sitesRes.dashboard) setWebsiteDashboard(sitesRes.dashboard);
         setActivityLogs(actRes.logs);
         setActivitySummary(actRes.summary);
         setDailySeries(actRes.dailySeries);
@@ -226,7 +290,7 @@ export default function App() {
     })();
     loadInFlightRef.current = run;
     return run;
-  }, []);
+  }, [websiteRange, customWebStart, customWebEnd]);
 
   const scheduleSocketRefresh = useCallback(() => {
     if (socketRefreshTimerRef.current !== null) {
@@ -306,6 +370,13 @@ export default function App() {
 
   const syncFirebaseSession = useCallback(
     async (fbUser: FirebaseUser, tokenOverride?: string, displayNameOverride?: string) => {
+      if (!fbUser.emailVerified) {
+        setUnverifiedFirebaseUser(fbUser);
+        setUser(null);
+        setAuthToken(null);
+        return;
+      }
+
       if (syncedFirebaseUidRef.current === fbUser.uid) {
         return;
       }
@@ -321,8 +392,33 @@ export default function App() {
           tokenOverride: token,
           ...(resolvedName ? { body: { displayName: resolvedName } } : {}),
         });
+        setUnverifiedFirebaseUser(null);
         syncedFirebaseUidRef.current = fbUser.uid;
         await establishSocketAndWorkspace(token, res.user);
+
+        // Mirror verified profile and settings to user-isolated Firestore subcollections
+        if (res.user.email) {
+          syncUserProfileToFirestore({
+            displayName: res.user.profile?.displayName || resolvedName || res.user.email.split('@')[0],
+            email: res.user.email,
+            careerGoal: res.user.profile?.careerGoal,
+            dailyStudyGoalM: res.user.profile?.dailyStudyGoalM,
+            dailyWorkGoalM: res.user.profile?.dailyWorkGoalM,
+            socialLimitM: res.user.profile?.socialLimitM,
+            targetSleepH: res.user.profile?.targetSleepH,
+          }).catch(() => {});
+        }
+        if (res.user.settings) {
+          syncUserSettingsToFirestore({
+            timezone: res.user.settings.timezone,
+            language: res.user.settings.language,
+            monitoringPaused: res.user.settings.monitoringPaused,
+            consentGranted: res.user.settings.consentGranted,
+            sleepWindowStart: res.user.settings.sleepWindowStart,
+            wakeWindowTarget: res.user.settings.wakeWindowTarget,
+            strictnessLevel: res.user.interventionSettings?.strictnessLevel || 2,
+          }).catch(() => {});
+        }
       })();
 
       sessionSyncInFlightRef.current = task;
@@ -365,7 +461,28 @@ export default function App() {
     [establishSocketAndWorkspace]
   );
 
-  // Initial Firebase Auth redirect resolution + listener & ?autostart=1 support
+  // Verification resend cooldown countdown
+  useEffect(() => {
+    if (verifyResendCooldown <= 0) return;
+    const t = window.setInterval(() => {
+      setVerifyResendCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(t);
+  }, [verifyResendCooldown]);
+
+  // Real-time Firestore task sync for verified Firebase accounts
+  useEffect(() => {
+    const fbUser = firebaseAuth.currentUser;
+    if (!user || isPreviewSessionRef.current || !fbUser || !fbUser.emailVerified) {
+      return;
+    }
+    const unsubscribe = subscribeToVerifiedUserTasks(fbUser.uid, () => {
+      scheduleSocketRefresh();
+    });
+    return () => unsubscribe();
+  }, [user?.id, scheduleSocketRefresh]);
+
+  // Initial Firebase Auth redirect resolution, email action links & listener
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get('autostart') === '1') {
@@ -373,10 +490,39 @@ export default function App() {
       return;
     }
 
+    const mode = params.get('mode');
+    const oobCode = params.get('oobCode');
+
     let cancelled = false;
     let unsubscribe: () => void = () => {};
 
     (async () => {
+      if (mode === 'verifyEmail' && oobCode) {
+        const res = await applyEmailActionOobCode(oobCode);
+        if (!cancelled) {
+          setAuthFeedback(res.feedback);
+          window.history.replaceState({}, document.title, window.location.pathname);
+        }
+      } else if (mode === 'resetPassword' && oobCode) {
+        const verifiedReset = await verifyResetPasswordCode(oobCode);
+        if (!cancelled) {
+          if (verifiedReset.valid) {
+            setResetOobCode(oobCode);
+            setResetAccountEmail(verifiedReset.email || null);
+            setAuthMode('reset');
+            setAuthFeedback({
+              tone: 'info',
+              title: 'Create a new password',
+              message: verifiedReset.email
+                ? `Set a new strong password for ${verifiedReset.email}.`
+                : 'Set a new strong password for your FocusTrace account.',
+            });
+          } else if (verifiedReset.feedback) {
+            setAuthFeedback(verifiedReset.feedback);
+          }
+        }
+      }
+
       const redirectResult = await resolveGoogleRedirectSignIn();
       if (cancelled) return;
 
@@ -408,6 +554,8 @@ export default function App() {
               message: err instanceof Error ? err.message : 'Could not establish FocusTrace session.',
             });
           }
+        } else {
+          setUnverifiedFirebaseUser(null);
         }
         if (!cancelled) {
           setAuthLoading(false);
@@ -542,6 +690,43 @@ export default function App() {
     e.preventDefault();
     if (signInPending) return;
 
+    // Handling password-reset action link (?mode=resetPassword&oobCode=...)
+    if (authMode === 'reset' && resetOobCode) {
+      const strength = validateStrongPassword(authPassword);
+      if (!strength.valid) {
+        setAuthFeedback({
+          tone: 'warning',
+          title: 'Password policy not met',
+          message: `Missing: ${strength.errors.join(', ')}.`,
+        });
+        return;
+      }
+      if (authPassword !== authConfirmPassword) {
+        setAuthFeedback({
+          tone: 'warning',
+          title: 'Passwords do not match',
+          message: 'Ensure both password fields match exactly.',
+        });
+        return;
+      }
+      setSignInPending('email');
+      try {
+        const res = await completeResetPasswordWithCode(resetOobCode, authPassword);
+        setAuthFeedback(res.feedback);
+        if (res.ok) {
+          setResetOobCode(null);
+          setResetAccountEmail(null);
+          setAuthMode('signin');
+          setAuthPassword('');
+          setAuthConfirmPassword('');
+          window.history.replaceState({}, document.title, window.location.pathname);
+        }
+      } finally {
+        setSignInPending(null);
+      }
+      return;
+    }
+
     const cleanEmail = authEmail.trim();
     if (!cleanEmail) {
       setAuthFeedback({
@@ -552,11 +737,37 @@ export default function App() {
       return;
     }
 
-    if (authMode !== 'reset' && authPassword.length < 6) {
+    if (authMode === 'signup') {
+      if (!authDisplayName.trim()) {
+        setAuthFeedback({
+          tone: 'warning',
+          title: 'Full name required',
+          message: 'Enter your full name to personalize your FocusTrace profile.',
+        });
+        return;
+      }
+      const strength = validateStrongPassword(authPassword);
+      if (!strength.valid) {
+        setAuthFeedback({
+          tone: 'warning',
+          title: 'Stronger password required',
+          message: `Password requirements remaining: ${strength.errors.join(', ')}.`,
+        });
+        return;
+      }
+      if (authPassword !== authConfirmPassword) {
+        setAuthFeedback({
+          tone: 'warning',
+          title: 'Passwords do not match',
+          message: 'Password and Confirm Password must match before registering.',
+        });
+        return;
+      }
+    } else if (authMode === 'signin' && authPassword.length < 1) {
       setAuthFeedback({
         tone: 'warning',
-        title: 'Password too short',
-        message: 'Enter a password of at least 6 characters.',
+        title: 'Password required',
+        message: 'Enter your account password to sign in.',
       });
       return;
     }
@@ -579,7 +790,18 @@ export default function App() {
 
       if (res.status === 'signed_in') {
         await syncFirebaseSession(res.user, res.idToken, res.displayName);
-      } else {
+      } else if (res.status === 'verification_required') {
+        setUnverifiedFirebaseUser(res.user);
+        if (authMode === 'signup') {
+          setVerifyResendCooldown(60);
+        }
+        setAuthFeedback({
+          tone: 'info',
+          title: res.verificationSent ? 'Verify your email to continue' : 'Email verification required',
+          message: `A verification link has been sent to ${res.user.email || cleanEmail}. Verify your email before accessing your workspace.`,
+          suggestion: 'Click the link in your inbox, then press Check verification status below.',
+        });
+      } else if (res.status === 'error') {
         setAuthFeedback(res.feedback);
       }
     } catch (err) {
@@ -593,11 +815,52 @@ export default function App() {
     }
   };
 
+  const handleCheckVerificationStatus = async () => {
+    if (!unverifiedFirebaseUser || signInPending) return;
+    setSignInPending('verify_check');
+    try {
+      const status = await reloadFirebaseVerificationStatus(unverifiedFirebaseUser);
+      if (status.emailVerified && status.idToken) {
+        setAuthFeedback(null);
+        await syncFirebaseSession(unverifiedFirebaseUser, status.idToken);
+      } else {
+        setAuthFeedback({
+          tone: 'warning',
+          title: 'Not verified yet',
+          message: 'Your email still appears unverified. Click the verification link in your inbox (check spam if needed), then check again.',
+        });
+      }
+    } catch (err) {
+      setAuthFeedback({
+        tone: 'warning',
+        title: 'Could not refresh status',
+        message: err instanceof Error ? err.message : 'Unable to check verification status.',
+      });
+    } finally {
+      setSignInPending(null);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    if (!unverifiedFirebaseUser || signInPending || verifyResendCooldown > 0) return;
+    setSignInPending('verify_resend');
+    try {
+      const res = await sendFirebaseVerificationEmail(unverifiedFirebaseUser);
+      setAuthFeedback(res.feedback);
+      if (res.status === 'sent') {
+        setVerifyResendCooldown(60);
+      }
+    } finally {
+      setSignInPending(null);
+    }
+  };
+
   const handleSignOut = async () => {
     disconnectFocusTraceSocket();
     setAuthToken(null);
     isPreviewSessionRef.current = false;
     syncedFirebaseUidRef.current = null;
+    setUnverifiedFirebaseUser(null);
     await signOutFirebase().catch(() => {});
     setUser(null);
     setAuthFeedback(null);
@@ -620,28 +883,40 @@ export default function App() {
     estimatedMinutes: number;
     deadline?: string | null;
     scheduledDate?: string;
+    preferredStartTime?: string | null;
+    preferredEndTime?: string | null;
   }) => {
-    await apiRequest('/api/tasks', { method: 'POST', body: payload });
+    const res = await apiRequest<{ task?: TaskItem }>('/api/tasks', { method: 'POST', body: payload });
     setOfflineQueueCount(getPendingOfflineQueueCount());
+    if (res?.task) {
+      syncTaskToFirestore(res.task).catch(() => {});
+    }
     await loadWorkspaceData();
   };
 
   const handleToggleTask = async (task: TaskItem) => {
     const nextStatus = task.status === 'COMPLETED' ? 'PENDING' : 'COMPLETED';
-    await apiRequest(`/api/tasks/${task.id}`, {
+    const res = await apiRequest<{ task?: TaskItem }>(`/api/tasks/${task.id}`, {
       method: 'PATCH',
       body: { status: nextStatus },
     });
+    if (res?.task) {
+      syncTaskToFirestore(res.task).catch(() => {});
+    }
     await loadWorkspaceData();
   };
 
   const handleUpdateTask = async (id: string, patch: Partial<TaskItem>) => {
-    await apiRequest(`/api/tasks/${id}`, { method: 'PATCH', body: patch });
+    const res = await apiRequest<{ task?: TaskItem }>(`/api/tasks/${id}`, { method: 'PATCH', body: patch });
+    if (res?.task) {
+      syncTaskToFirestore(res.task).catch(() => {});
+    }
     await loadWorkspaceData();
   };
 
   const handleDeleteTask = async (id: string) => {
     await apiRequest(`/api/tasks/${id}`, { method: 'DELETE' });
+    deleteTaskFromFirestore(id).catch(() => {});
     await loadWorkspaceData();
   };
 
@@ -721,6 +996,14 @@ export default function App() {
       body: params ?? {},
     });
     setLatestAstar(res.result);
+    setLatestAostar((prev) => (prev ? { ...prev, outdated: true } : prev));
+    syncScheduleSnapshotToFirestore({
+      algorithm: 'A_STAR',
+      dateKey: serverDateKey || new Date().toISOString().slice(0, 10),
+      summary: res.result.explanation,
+      feasible: res.result.feasible,
+      outdated: false,
+    }).catch(() => {});
   };
 
   const handleRunAOStar = async (strictnessLevel?: number) => {
@@ -729,6 +1012,13 @@ export default function App() {
       body: strictnessLevel ? { strictnessLevel } : {},
     });
     setLatestAostar(res.result);
+    syncScheduleSnapshotToFirestore({
+      algorithm: 'AO_STAR',
+      dateKey: serverDateKey || new Date().toISOString().slice(0, 10),
+      summary: `${res.result.chosenStrategy}: ${res.result.explanation}`,
+      feasible: res.result.solved,
+      outdated: false,
+    }).catch(() => {});
   };
 
   const handleSaveSettings = async (patch: Partial<UserSettings & UserInterventionSettings>) => {
@@ -776,144 +1066,327 @@ export default function App() {
                 FocusTrace unifies your Windows PC, Android device, and browser under your personal account—combining real-time task synchronization, deterministic Discipline Scoring, Python A* schedule optimization, and AO* strategy interventions.
               </p>
 
-              {/* Firebase Auth Card: Google + Email/Password */}
+              {/* Firebase Auth Card: Verification Gate OR Google + Strong Email/Password */}
               <div className="rounded-xl border border-slate-800/90 bg-[#111827] p-6 space-y-5">
-                <button
-                  type="button"
-                  onClick={handleGoogleSignIn}
-                  disabled={signInPending !== null}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#3B82F6] px-5 py-3 text-sm font-semibold text-white hover:bg-blue-500 disabled:opacity-60 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
-                >
-                  {signInPending === 'google' || signInPending === 'redirect' ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : null}
-                  <span>
-                    {signInPending === 'redirect'
-                      ? 'Redirecting to Google…'
-                      : signInPending === 'google'
-                      ? 'Signing in with Google…'
-                      : 'Sign in with Google'}
-                  </span>
-                  {signInPending === 'google' || signInPending === 'redirect' ? null : (
-                    <ArrowRight className="h-4 w-4" />
-                  )}
-                </button>
+                {unverifiedFirebaseUser ? (
+                  <div className="space-y-4">
+                    <div className="flex items-start gap-3">
+                      <div className="rounded-lg bg-blue-500/15 p-2.5 text-[#3B82F6]">
+                        <MailCheck className="h-5 w-5" />
+                      </div>
+                      <div className="space-y-1">
+                        <h2 className="text-base font-semibold text-white">Verify Your Email Address</h2>
+                        <p className="text-xs text-[#D1D5DB] leading-relaxed">
+                          FocusTrace protects your personal productivity records with email verification. We sent a confirmation link to{' '}
+                          <span className="font-mono text-white">{unverifiedFirebaseUser.email}</span>.
+                        </p>
+                      </div>
+                    </div>
 
-                <div className="flex items-center gap-3 text-xs text-[#6B7280]">
-                  <span className="h-px flex-1 bg-slate-800" />
-                  <span>or continue with email</span>
-                  <span className="h-px flex-1 bg-slate-800" />
-                </div>
+                    <div className="flex flex-col sm:flex-row gap-2.5">
+                      <button
+                        type="button"
+                        onClick={handleCheckVerificationStatus}
+                        disabled={signInPending !== null}
+                        className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-[#3B82F6] px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 disabled:opacity-60"
+                      >
+                        {signInPending === 'verify_check' ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <RefreshCw className="h-4 w-4" />
+                        )}
+                        <span>I&apos;ve Verified — Continue</span>
+                      </button>
 
-                {/* Email/Password Mode Switcher */}
-                <div className="flex items-center gap-1 rounded-lg bg-[#080B12] p-1 border border-slate-800/80">
-                  {(
-                    [
-                      { id: 'signin', label: 'Sign In' },
-                      { id: 'signup', label: 'Create Account' },
-                      { id: 'reset', label: 'Reset Password' },
-                    ] as const
-                  ).map((modeTab) => (
+                      <button
+                        type="button"
+                        onClick={handleResendVerification}
+                        disabled={signInPending !== null || verifyResendCooldown > 0}
+                        className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-700 bg-[#080B12] px-4 py-2.5 text-xs font-medium text-white hover:border-[#3B82F6] disabled:opacity-50"
+                      >
+                        {signInPending === 'verify_resend' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                        <span>
+                          {verifyResendCooldown > 0
+                            ? `Resend (${verifyResendCooldown}s)`
+                            : 'Resend Email'}
+                        </span>
+                      </button>
+                    </div>
+
                     <button
-                      key={modeTab.id}
                       type="button"
-                      onClick={() => {
-                        setAuthMode(modeTab.id);
-                        setAuthFeedback(null);
-                      }}
-                      className={`flex-1 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                        authMode === modeTab.id
-                          ? 'bg-slate-800 text-white'
-                          : 'text-[#9CA3AF] hover:text-white'
-                      }`}
+                      onClick={handleSignOut}
+                      className="text-xs text-[#9CA3AF] hover:text-white underline underline-offset-4"
                     >
-                      {modeTab.label}
+                      Sign out and use another email or Google account
                     </button>
-                  ))}
-                </div>
-
-                <form onSubmit={handleEmailAuthSubmit} className="space-y-3" noValidate>
-                  {authMode === 'signup' && (
-                    <div>
-                      <label htmlFor="auth-name" className="block text-xs text-[#9CA3AF] mb-1">
-                        Full Name
-                      </label>
-                      <div className="relative">
-                        <User className="h-4 w-4 text-[#6B7280] absolute left-3 top-2.5" />
-                        <input
-                          id="auth-name"
-                          type="text"
-                          value={authDisplayName}
-                          onChange={(e) => setAuthDisplayName(e.target.value)}
-                          placeholder="e.g., Nadia Rahman"
-                          className="w-full rounded-lg border border-slate-700 bg-[#080B12] pl-9 pr-3 py-2 text-sm text-white placeholder:text-[#6B7280] focus:border-[#3B82F6] focus:outline-none"
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  <div>
-                    <label htmlFor="auth-email" className="block text-xs text-[#9CA3AF] mb-1">
-                      Email Address
-                    </label>
-                    <div className="relative">
-                      <Mail className="h-4 w-4 text-[#6B7280] absolute left-3 top-2.5" />
-                      <input
-                        id="auth-email"
-                        type="email"
-                        required
-                        autoComplete="email"
-                        value={authEmail}
-                        onChange={(e) => setAuthEmail(e.target.value)}
-                        placeholder="you@example.com"
-                        className="w-full rounded-lg border border-slate-700 bg-[#080B12] pl-9 pr-3 py-2 text-sm text-white placeholder:text-[#6B7280] focus:border-[#3B82F6] focus:outline-none"
-                      />
-                    </div>
                   </div>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleGoogleSignIn}
+                      disabled={signInPending !== null}
+                      className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#3B82F6] px-5 py-3 text-sm font-semibold text-white hover:bg-blue-500 disabled:opacity-60 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+                    >
+                      {signInPending === 'google' || signInPending === 'redirect' ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : null}
+                      <span>
+                        {signInPending === 'redirect'
+                          ? 'Redirecting to Google…'
+                          : signInPending === 'google'
+                          ? 'Signing in with Google…'
+                          : 'Sign in with Google'}
+                      </span>
+                      {signInPending === 'google' || signInPending === 'redirect' ? null : (
+                        <ArrowRight className="h-4 w-4" />
+                      )}
+                    </button>
 
-                  {authMode !== 'reset' && (
-                    <div>
-                      <label htmlFor="auth-password" className="block text-xs text-[#9CA3AF] mb-1">
-                        Password
-                      </label>
-                      <div className="relative">
-                        <Lock className="h-4 w-4 text-[#6B7280] absolute left-3 top-2.5" />
-                        <input
-                          id="auth-password"
-                          type="password"
-                          required
-                          minLength={6}
-                          autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'}
-                          value={authPassword}
-                          onChange={(e) => setAuthPassword(e.target.value)}
-                          placeholder="At least 6 characters"
-                          className="w-full rounded-lg border border-slate-700 bg-[#080B12] pl-9 pr-3 py-2 text-sm text-white placeholder:text-[#6B7280] focus:border-[#3B82F6] focus:outline-none"
-                        />
-                      </div>
+                    <div className="flex items-center gap-3 text-xs text-[#6B7280]">
+                      <span className="h-px flex-1 bg-slate-800" />
+                      <span>or continue with email</span>
+                      <span className="h-px flex-1 bg-slate-800" />
                     </div>
-                  )}
 
-                  <button
-                    type="submit"
-                    disabled={signInPending !== null}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-slate-700 bg-[#080B12] px-4 py-2.5 text-sm font-medium text-white hover:border-[#3B82F6] disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
-                  >
-                    {signInPending === 'email' && <Loader2 className="h-4 w-4 animate-spin" />}
-                    <span>
-                      {authMode === 'signup'
-                        ? signInPending === 'email'
-                          ? 'Creating Account…'
-                          : 'Create Account with Email'
-                        : authMode === 'reset'
-                        ? signInPending === 'email'
-                          ? 'Sending Reset Link…'
-                          : 'Send Password Reset Email'
-                        : signInPending === 'email'
-                        ? 'Signing In…'
-                        : 'Sign in with Email'}
-                    </span>
-                  </button>
-                </form>
+                    {/* Email/Password Mode Switcher */}
+                    <div className="flex items-center gap-1 rounded-lg bg-[#080B12] p-1 border border-slate-800/80">
+                      {(
+                        [
+                          { id: 'signin', label: 'Sign In' },
+                          { id: 'signup', label: 'Create Account' },
+                          { id: 'reset', label: resetOobCode ? 'Set Password' : 'Reset Password' },
+                        ] as const
+                      ).map((modeTab) => (
+                        <button
+                          key={modeTab.id}
+                          type="button"
+                          onClick={() => {
+                            setAuthMode(modeTab.id);
+                            setAuthFeedback(null);
+                          }}
+                          className={`flex-1 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                            authMode === modeTab.id
+                              ? 'bg-slate-800 text-white'
+                              : 'text-[#9CA3AF] hover:text-white'
+                          }`}
+                        >
+                          {modeTab.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <form onSubmit={handleEmailAuthSubmit} className="space-y-3" noValidate>
+                      {authMode === 'signup' && (
+                        <div>
+                          <label htmlFor="auth-name" className="block text-xs text-[#9CA3AF] mb-1">
+                            Full Name
+                          </label>
+                          <div className="relative">
+                            <User className="h-4 w-4 text-[#6B7280] absolute left-3 top-2.5" />
+                            <input
+                              id="auth-name"
+                              type="text"
+                              required
+                              value={authDisplayName}
+                              onChange={(e) => setAuthDisplayName(e.target.value)}
+                              placeholder="e.g., Nadia Rahman"
+                              className="w-full rounded-lg border border-slate-700 bg-[#080B12] pl-9 pr-3 py-2 text-sm text-white placeholder:text-[#6B7280] focus:border-[#3B82F6] focus:outline-none"
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {!(authMode === 'reset' && resetOobCode) && (
+                        <div>
+                          <label htmlFor="auth-email" className="block text-xs text-[#9CA3AF] mb-1">
+                            Email Address
+                          </label>
+                          <div className="relative">
+                            <Mail className="h-4 w-4 text-[#6B7280] absolute left-3 top-2.5" />
+                            <input
+                              id="auth-email"
+                              type="email"
+                              required
+                              autoComplete="email"
+                              value={authEmail}
+                              onChange={(e) => setAuthEmail(e.target.value)}
+                              placeholder="you@example.com"
+                              className="w-full rounded-lg border border-slate-700 bg-[#080B12] pl-9 pr-3 py-2 text-sm text-white placeholder:text-[#6B7280] focus:border-[#3B82F6] focus:outline-none"
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {authMode === 'reset' && resetOobCode && resetAccountEmail && (
+                        <div className="rounded-lg border border-slate-800 bg-[#080B12] px-3 py-2 text-xs text-[#9CA3AF] flex items-center gap-2">
+                          <KeyRound className="h-3.5 w-3.5 text-[#3B82F6]" />
+                          <span>Resetting password for <strong className="text-white">{resetAccountEmail}</strong></span>
+                        </div>
+                      )}
+
+                      {(authMode !== 'reset' || Boolean(resetOobCode)) && (
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label htmlFor="auth-password" className="block text-xs text-[#9CA3AF]">
+                              {resetOobCode ? 'New Password' : 'Password'}
+                            </label>
+                            {authMode === 'signin' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAuthMode('reset');
+                                  setAuthFeedback(null);
+                                }}
+                                className="text-[11px] text-[#60A5FA] hover:text-blue-300"
+                              >
+                                Forgot password?
+                              </button>
+                            )}
+                          </div>
+                          <div className="relative">
+                            <Lock className="h-4 w-4 text-[#6B7280] absolute left-3 top-2.5" />
+                            <input
+                              id="auth-password"
+                              type={showPassword ? 'text' : 'password'}
+                              required
+                              autoComplete={authMode === 'signin' ? 'current-password' : 'new-password'}
+                              value={authPassword}
+                              onChange={(e) => setAuthPassword(e.target.value)}
+                              placeholder={
+                                authMode === 'signin'
+                                  ? 'Enter your password'
+                                  : '12+ chars, upper, lower, number, symbol'
+                              }
+                              className="w-full rounded-lg border border-slate-700 bg-[#080B12] pl-9 pr-10 py-2 text-sm text-white placeholder:text-[#6B7280] focus:border-[#3B82F6] focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowPassword((v) => !v)}
+                              aria-label={showPassword ? 'Hide password' : 'Show password'}
+                              className="absolute right-2.5 top-2 p-0.5 text-[#9CA3AF] hover:text-white"
+                            >
+                              {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {(authMode === 'signup' || (authMode === 'reset' && Boolean(resetOobCode))) && (
+                        <>
+                          <div>
+                            <label htmlFor="auth-confirm-password" className="block text-xs text-[#9CA3AF] mb-1">
+                              Confirm Password
+                            </label>
+                            <div className="relative">
+                              <Lock className="h-4 w-4 text-[#6B7280] absolute left-3 top-2.5" />
+                              <input
+                                id="auth-confirm-password"
+                                type={showConfirmPassword ? 'text' : 'password'}
+                                required
+                                autoComplete="new-password"
+                                value={authConfirmPassword}
+                                onChange={(e) => setAuthConfirmPassword(e.target.value)}
+                                placeholder="Re-enter strong password"
+                                className="w-full rounded-lg border border-slate-700 bg-[#080B12] pl-9 pr-10 py-2 text-sm text-white placeholder:text-[#6B7280] focus:border-[#3B82F6] focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setShowConfirmPassword((v) => !v)}
+                                aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                                className="absolute right-2.5 top-2 p-0.5 text-[#9CA3AF] hover:text-white"
+                              >
+                                {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Password Strength Meter & Checklist */}
+                          {(() => {
+                            const strength = validateStrongPassword(authPassword);
+                            const barPct = (strength.score / 5) * 100;
+                            const barColor =
+                              strength.score <= 2
+                                ? 'bg-rose-500'
+                                : strength.score <= 4
+                                ? 'bg-amber-400'
+                                : 'bg-emerald-500';
+                            const policyItems = [
+                              { key: 'minLength', label: '12+ chars', met: strength.checks.minLength },
+                              { key: 'uppercase', label: 'Uppercase', met: strength.checks.uppercase },
+                              { key: 'lowercase', label: 'Lowercase', met: strength.checks.lowercase },
+                              { key: 'number', label: 'Number', met: strength.checks.number },
+                              { key: 'special', label: 'Special symbol', met: strength.checks.special },
+                            ];
+                            return (
+                              <div className="rounded-lg border border-slate-800 bg-[#080B12] p-3 space-y-2">
+                                <div className="flex items-center justify-between text-[11px]">
+                                  <span className="text-[#9CA3AF]">Password Strength</span>
+                                  <span
+                                    className={`font-semibold ${
+                                      strength.valid
+                                        ? 'text-emerald-400'
+                                        : strength.score >= 3
+                                        ? 'text-amber-300'
+                                        : 'text-rose-400'
+                                    }`}
+                                  >
+                                    {authPassword ? strength.label : 'Required'}
+                                  </span>
+                                </div>
+                                <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                                  <div
+                                    className={`h-full transition-all ${barColor}`}
+                                    style={{ width: `${barPct}%` }}
+                                  />
+                                </div>
+                                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 pt-0.5">
+                                  {policyItems.map((item) => (
+                                    <span
+                                      key={item.key}
+                                      className={`inline-flex items-center gap-1 text-[11px] ${
+                                        item.met ? 'text-emerald-400' : 'text-[#6B7280]'
+                                      }`}
+                                    >
+                                      <Check className="h-3 w-3 shrink-0" />
+                                      <span>{item.label}</span>
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            );
+                          })()}
+                        </>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={signInPending !== null}
+                        className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-slate-700 bg-[#080B12] px-4 py-2.5 text-sm font-medium text-white hover:border-[#3B82F6] disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
+                      >
+                        {signInPending === 'email' && <Loader2 className="h-4 w-4 animate-spin" />}
+                        <span>
+                          {authMode === 'signup'
+                            ? signInPending === 'email'
+                              ? 'Creating Verified Account…'
+                              : 'Create Account & Send Verification'
+                            : authMode === 'reset'
+                            ? resetOobCode
+                              ? signInPending === 'email'
+                                ? 'Updating Password…'
+                                : 'Save New Password'
+                              : signInPending === 'email'
+                              ? 'Sending Reset Link…'
+                              : 'Send Password Reset Email'
+                            : signInPending === 'email'
+                            ? 'Signing In…'
+                            : 'Sign in with Email'}
+                        </span>
+                      </button>
+                    </form>
+                  </>
+                )}
 
                 {authFeedback && (
                   <div
@@ -972,19 +1445,19 @@ export default function App() {
               <ul className="space-y-3 text-sm text-[#D1D5DB]">
                 <li className="flex items-start gap-3">
                   <Cpu className="h-4 w-4 text-[#3B82F6] mt-1 shrink-0" />
-                  <span>Python A* Search optimizes daily task order automatically against deadlines and sleep boundaries.</span>
+                  <span>Python A* Search optimizes daily task order with priority weights, time windows, and sleep cutoffs.</span>
                 </li>
                 <li className="flex items-start gap-3">
                   <Network className="h-4 w-4 text-[#8B5CF6] mt-1 shrink-0" />
-                  <span>Python AO* AND-OR planner chooses intervention actions tailored to task urgency.</span>
+                  <span>Python AO* AND-OR planner synthesizes multi-strategy intervention plans across 10 discipline categories.</span>
                 </li>
                 <li className="flex items-start gap-3">
                   <Shield className="h-4 w-4 text-[#10B981] mt-1 shrink-0" />
-                  <span>250 original English &amp; Bengali career quotations rotate without consecutive repeats.</span>
+                  <span>Verified Firebase Authentication &amp; Firestore rules isolate each user&apos;s data cleanly.</span>
                 </li>
                 <li className="flex items-start gap-3">
                   <Laptop className="h-4 w-4 text-[#F59E0B] mt-1 shrink-0" />
-                  <span>Socket.IO + SQLite/Prisma synchronize tasks and focus timers across devices.</span>
+                  <span>Android companion, Chromium Extension, and Web Console synchronize tasks, limits, and timers.</span>
                 </li>
               </ul>
             </div>
@@ -1147,6 +1620,60 @@ export default function App() {
               {activeTab === 'websites' && (
                 <WebsiteUsagePage
                   websites={websites}
+                  dashboard={websiteDashboard}
+                  range={websiteRange}
+                  customStart={customWebStart}
+                  customEnd={customWebEnd}
+                  onChangeRange={async (nextRange, start, end) => {
+                    const s = start || customWebStart;
+                    const e = end || customWebEnd;
+                    setWebsiteRange(nextRange);
+                    setCustomWebStart(s);
+                    setCustomWebEnd(e);
+                    await fetchWebsitesDashboard(nextRange, s, e);
+                  }}
+                  onChangeCategory={async (domain: string, categorySlug: WebsiteCategorySlug) => {
+                    await apiRequest('/api/websites/category', {
+                      method: 'PATCH',
+                      body: { domain, categorySlug },
+                    });
+                    await loadWorkspaceData();
+                  }}
+                  onSaveLimit={async (payload) => {
+                    await apiRequest('/api/website-limits', {
+                      method: 'POST',
+                      body: payload,
+                    });
+                    await loadWorkspaceData();
+                  }}
+                  onToggleLimit={async (limit: WebsiteLimitItem, patch) => {
+                    await apiRequest(`/api/website-limits/${limit.id}`, {
+                      method: 'PATCH',
+                      body: patch,
+                    });
+                    await loadWorkspaceData();
+                  }}
+                  onDeleteLimit={async (id: string) => {
+                    await apiRequest(`/api/website-limits/${id}`, { method: 'DELETE' });
+                    await loadWorkspaceData();
+                  }}
+                  onLogManualVisit={async (domain: string, minutes: number) => {
+                    await apiRequest('/api/websites/sync', {
+                      method: 'POST',
+                      body: {
+                        visits: [
+                          {
+                            domain,
+                            durationSec: minutes * 60,
+                            visitCount: 1,
+                            trackingSource: 'WEB_MANUAL',
+                            confidence: 'MEASURED',
+                          },
+                        ],
+                      },
+                    });
+                    await loadWorkspaceData();
+                  }}
                   onTriggerAttempt={(domain) => handleTriggerAttempt(domain)}
                 />
               )}

@@ -1,20 +1,11 @@
-# FocusTrace — A* Schedule & Task Optimizer (`ai_engine/astar_planner.py`)
+# FocusTrace Dynamic A* Scheduling Engine (`ai_engine/astar_planner.py`)
 
-FocusTrace executes an authentic Python **A\* best-first heuristic search** (`heapq`) via `server/services/pythonBridge.ts` to sequence pending daily tasks and allocate collision-free study/work blocks.
+## Overview
+FocusTrace runs a genuine Python A* search (`f(n) = g(n) + h(n)`) invoked automatically from `server/services/astarScheduler.ts` on task create/edit/complete/delete, focus session completion, or sleep-window changes, as well as manually from the A* Optimizer page (`POST /api/astar/optimize`).
 
-## State-Space Formulation
-- **State `(completed_mask, current_min)`**:
-  - `completed_mask`: Bitmask of scheduled tasks (`0 .. (1 << N) - 1`).
-  - `current_min`: Current scheduled clock time (minutes from midnight).
-- **Goal Condition**: All mandatory/selected schedulable tasks included in `completed_mask`, or full feasible prefix before `sleepStartMin`.
-- **Action Transition**: Pick an unscheduled pending task `i` whose `prerequisiteTaskId` is already satisfied, advance `current_min` past any overlapping `fixedCommitments` (classes, meetings, breaks), and place a block `[start_min, end_min]`.
-
-## Cost Function $f(n) = g(n) + h(n)$
-- **Path Cost $g(n)$**: Combines task duration, priority-weighted waiting penalty (`HIGH` = 1.6, `MEDIUM` = 1.0, `LOW` = 0.6), fixed-commitment delay gaps, and deadline overrun penalties.
-- **Admissible Heuristic $h(n)$**: Lower-bound remaining execution minutes plus minimum remaining urgency penalty, guaranteeing optimal lowest-cost sequencing among feasible paths.
-
-## Overload & Unreachable Deadline Handling
-When total remaining work exceeds available time before `sleepStartMin` (or fixed commitments block completion):
-- `feasible` is set to `false`.
-- `deadlineWarnings` identifies tasks whose projected `endMin > deadlineMin`.
-- `alternativeSchedule` generates a feasible next-day continuation slate (`tomorrowSuggestedStartMin: 08:00`) alongside today's highest-priority subset so users never receive a broken schedule.
+## Key Features & Constraints
+- **Priority Weighting**: Supports all 4 priorities — `CRITICAL` (`4.8`), `HIGH` (`3.5`), `MEDIUM` (`2.1`), `LOW` (`1.2`), combined with task nature (`MANDATORY`, `CAREER_GOAL`, `HABIT`, `OPTIONAL`), prerequisite chains (`prerequisiteTaskId`), and deadline slack.
+- **Custom Durations (`1–480` min)**: Preserves exact custom durations (including long `241–480m` blocks without clamping to 240m) and clamps wrap-up near-done tasks with `remainingMinutes == 0` to `5m`.
+- **Preferred Time Windows**: Honors `preferredStartTimeMin` and `preferredEndTimeMin` with transition alignment and preference-mismatch cost penalties.
+- **Honest Past-Sleep Cutoff**: When `currentTimeMin >= sleepStartMin` (and `allowEmergencyExtension` is false), returns `availableMinutes = 0`, `feasible = false`, empty `recommendedSequence`, and defers tasks cleanly rather than fabricating impossible post-sleep slots.
+- **Rich Output**: Emits `feasible`, `recommendedTaskId`, `recommendedSequence`, `scheduledSlots`, `priorityRankings` (`rank`, `deadline`, `preferredWindow`, `schedulingExplanation`), `deferredTasks`, `totalTasksProcessed`, `executionTimeMs`, `gCost`, `hCost`, `fCost`, and `nodesExpanded`, persisted as `resultJson` in `AStarPlanningResult`.

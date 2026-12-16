@@ -1,0 +1,583 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core helper primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isEmailVerified() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'gupinath.eh@gmail.com'
+      );
+    }
+
+    function isVerifiedOwner(userId) {
+      return isEmailVerified() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isNonEmptyString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isIsoDateKey(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidTimeHHMM(val) {
+      return val is string && val.size() >= 4 && val.size() <= 5 && val.matches('^[0-9]{1,2}:[0-9]{2}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // ---------------------------------------------------------
+    // Entity Validation Blueprints
+    // ---------------------------------------------------------
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['userId', 'displayName', 'email', 'emailVerified', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'userId', 'displayName', 'email', 'emailVerified', 'careerGoal',
+          'dailyStudyGoalM', 'dailyWorkGoalM', 'socialLimitM', 'targetSleepH',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && isNonEmptyString(data.displayName, 1, 80)
+        && isNonEmptyString(data.email, 3, 160)
+        && data.emailVerified is bool
+        && data.emailVerified == true
+        && isOptionalString(data, 'careerGoal', 160)
+        && (!('dailyStudyGoalM' in data) || (data.dailyStudyGoalM is number && data.dailyStudyGoalM >= 15 && data.dailyStudyGoalM <= 720))
+        && (!('dailyWorkGoalM' in data) || (data.dailyWorkGoalM is number && data.dailyWorkGoalM >= 15 && data.dailyWorkGoalM <= 720))
+        && (!('socialLimitM' in data) || (data.socialLimitM is number && data.socialLimitM >= 0 && data.socialLimitM <= 480))
+        && (!('targetSleepH' in data) || (data.targetSleepH is number && data.targetSleepH >= 4 && data.targetSleepH <= 14))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserSettings(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'timezone', 'language', 'monitoringPaused',
+          'consentGranted', 'strictnessLevel', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'timezone', 'language', 'monitoringPaused', 'consentGranted',
+          'sleepWindowStart', 'wakeWindowTarget', 'strictnessLevel', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && isNonEmptyString(data.timezone, 1, 64)
+        && data.language in ['en', 'bn']
+        && data.monitoringPaused is bool
+        && data.consentGranted is bool
+        && data.strictnessLevel is int && data.strictnessLevel >= 1 && data.strictnessLevel <= 4
+        && (!('sleepWindowStart' in data) || isValidTimeHHMM(data.sleepWindowStart))
+        && (!('wakeWindowTarget' in data) || isValidTimeHHMM(data.wakeWindowTarget))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTaskRecord(data, userId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'title', 'category', 'taskNature', 'priority',
+          'status', 'estimatedMinutes', 'completedMinutes', 'scheduledDate',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'title', 'description', 'category', 'taskNature', 'priority',
+          'status', 'estimatedMinutes', 'completedMinutes', 'remainingMinutes',
+          'scheduledDate', 'deadline', 'preferredStartTime', 'preferredEndTime',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userId == userId
+        && isNonEmptyString(data.title, 1, 160)
+        && isOptionalString(data, 'description', 600)
+        && data.category in ['daily', 'study', 'programming', 'assignment', 'work']
+        && data.taskNature in ['MANDATORY', 'OPTIONAL', 'HABIT', 'CAREER_GOAL']
+        && data.priority in ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']
+        && data.status in ['PENDING', 'IN_PROGRESS', 'COMPLETED']
+        && data.estimatedMinutes is number && data.estimatedMinutes >= 1 && data.estimatedMinutes <= 480
+        && data.completedMinutes is number && data.completedMinutes >= 0 && data.completedMinutes <= 1440
+        && (!('remainingMinutes' in data) || (data.remainingMinutes is number && data.remainingMinutes >= 0 && data.remainingMinutes <= 480))
+        && isIsoDateKey(data.scheduledDate)
+        && isOptionalString(data, 'deadline', 40)
+        && (!('preferredStartTime' in data) || data.preferredStartTime == null || isValidTimeHHMM(data.preferredStartTime))
+        && (!('preferredEndTime' in data) || data.preferredEndTime == null || isValidTimeHHMM(data.preferredEndTime))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidScheduleSnapshot(data, userId) {
+      return data.keys().hasAll(['userId', 'algorithm', 'dateKey', 'summary', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'algorithm', 'dateKey', 'summary', 'feasible', 'outdated', 'createdAt', 'updatedAt'])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && data.algorithm in ['A_STAR', 'AO_STAR']
+        && isIsoDateKey(data.dateKey)
+        && isNonEmptyString(data.summary, 1, 1000)
+        && (!('feasible' in data) || data.feasible is bool)
+        && (!('outdated' in data) || data.outdated is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidScreenTimeRecord(data, userId) {
+      return data.keys().hasAll(['userId', 'appName', 'categorySlug', 'durationSec', 'dateKey', 'sourceOrigin', 'confidence', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'appName', 'packageName', 'categorySlug', 'durationSec', 'dateKey', 'sourceOrigin', 'measurementSource', 'confidence', 'createdAt', 'updatedAt'])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && isNonEmptyString(data.appName, 1, 120)
+        && isOptionalString(data, 'packageName', 160)
+        && data.categorySlug in ['productive', 'entertainment', 'communication', 'utility']
+        && data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 86400
+        && isIsoDateKey(data.dateKey)
+        && data.sourceOrigin in ['ANDROID_APP', 'WINDOWS_AGENT', 'EXTENSION', 'WEB']
+        && (!('measurementSource' in data) || data.measurementSource in ['ANDROID_USAGE_STATS', 'WINDOWS_ACTIVE_WINDOW', 'WEB_MANUAL'])
+        && data.confidence in ['MEASURED', 'ESTIMATED']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWebsiteActivityRecord(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'domain', 'siteName', 'categorySlug', 'durationSec',
+          'visitCount', 'dateKey', 'trackingSource', 'confidence', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'domain', 'siteName', 'categorySlug', 'durationSec',
+          'visitCount', 'dateKey', 'trackingSource', 'confidence', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && isNonEmptyString(data.domain, 1, 120)
+        && isNonEmptyString(data.siteName, 1, 120)
+        && data.categorySlug in ['productive', 'social_media', 'entertainment', 'productivity', 'other']
+        && data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 86400
+        && data.visitCount is int && data.visitCount >= 0 && data.visitCount <= 10000
+        && isIsoDateKey(data.dateKey)
+        && data.trackingSource in ['CHROME_EXTENSION', 'ANDROID_FOCUS_BROWSER', 'CHROME_ACCESSIBILITY', 'WEB_MANUAL']
+        && data.confidence in ['MEASURED', 'ESTIMATED']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWebsiteCategoryRule(data, userId) {
+      return data.keys().hasAll(['userId', 'domain', 'categorySlug', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'domain', 'categorySlug', 'createdAt', 'updatedAt'])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && isNonEmptyString(data.domain, 1, 120)
+        && data.categorySlug in ['productive', 'social_media', 'entertainment', 'productivity', 'other']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWebsiteLimitRule(data, userId) {
+      return data.keys().hasAll(['userId', 'domain', 'dailyLimitMin', 'strictBlock', 'enabled', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'domain', 'dailyLimitMin', 'timedAccessMin', 'strictBlock', 'enabled', 'createdAt', 'updatedAt'])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && isNonEmptyString(data.domain, 1, 120)
+        && data.dailyLimitMin is number && data.dailyLimitMin >= 1 && data.dailyLimitMin <= 480
+        && (!('timedAccessMin' in data) || (data.timedAccessMin is number && data.timedAccessMin >= 1 && data.timedAccessMin <= 120))
+        && data.strictBlock is bool
+        && data.enabled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFocusSessionRecord(data, userId) {
+      return data.keys().hasAll(['userId', 'title', 'plannedDurationMin', 'actualDurationSec', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'taskId', 'title', 'plannedDurationMin', 'actualDurationSec', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && (!('taskId' in data) || data.taskId == null || isValidId(data.taskId))
+        && isNonEmptyString(data.title, 1, 160)
+        && data.plannedDurationMin is number && data.plannedDurationMin >= 1 && data.plannedDurationMin <= 480
+        && data.actualDurationSec is number && data.actualDurationSec >= 0 && data.actualDurationSec <= 43200
+        && data.status in ['RUNNING', 'PAUSED', 'COMPLETED', 'ABANDONED']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInterventionRecord(data, userId) {
+      return data.keys().hasAll(['userId', 'appOrDomain', 'mode', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'appOrDomain', 'mode', 'aostarStrategy', 'userResponse', 'createdAt', 'updatedAt'])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && isNonEmptyString(data.appOrDomain, 1, 120)
+        && data.mode in ['GENTLE', 'FOCUS', 'STRICT', 'TIMED_ACCESS']
+        && isOptionalString(data, 'aostarStrategy', 120)
+        && isOptionalString(data, 'userResponse', 40)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAnalyticsSnapshot(data, userId) {
+      return data.keys().hasAll(['userId', 'dateKey', 'disciplineScore', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'dateKey', 'disciplineScore', 'productiveMin', 'distractingMin', 'focusMin', 'createdAt', 'updatedAt'])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && isIsoDateKey(data.dateKey)
+        && data.disciplineScore is number && data.disciplineScore >= 0 && data.disciplineScore <= 100
+        && (!('productiveMin' in data) || (data.productiveMin is number && data.productiveMin >= 0 && data.productiveMin <= 1440))
+        && (!('distractingMin' in data) || (data.distractingMin is number && data.distractingMin >= 0 && data.distractingMin <= 1440))
+        && (!('focusMin' in data) || (data.focusMin is number && data.focusMin >= 0 && data.focusMin <= 1440))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDailyGoalRecord(data, userId) {
+      return data.keys().hasAll(['userId', 'dateKey', 'title', 'targetMinutes', 'completedMinutes', 'completed', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'dateKey', 'title', 'targetMinutes', 'completedMinutes', 'completed', 'createdAt', 'updatedAt'])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && isIsoDateKey(data.dateKey)
+        && isNonEmptyString(data.title, 1, 160)
+        && data.targetMinutes is number && data.targetMinutes >= 1 && data.targetMinutes <= 720
+        && data.completedMinutes is number && data.completedMinutes >= 0 && data.completedMinutes <= 1440
+        && data.completed is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMotivationalQuoteRecord(data, userId) {
+      return data.keys().hasAll(['userId', 'text', 'author', 'category', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'text', 'author', 'category', 'createdAt', 'updatedAt'])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && isNonEmptyString(data.text, 3, 400)
+        && isNonEmptyString(data.author, 1, 120)
+        && isNonEmptyString(data.category, 1, 60)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Admin registry (read-only by self; provisioned manually/server-side)
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && request.auth.uid == adminId;
+      allow list, create, update, delete: if false;
+    }
+
+    // Firestore connectivity probe document (server health check)
+    match /test/connection {
+      allow get: if isSignedIn();
+      allow list, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // User-Isolated Subcollections under /users/{userId}
+    // ---------------------------------------------------------
+    match /users/{userId} {
+      allow read, write: if false;
+
+      match /profile/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isVerifiedOwner(userId) || isAdmin());
+        allow list: if isEmailVerified() && resource.data.userId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(docId)
+          && isValidUserProfile(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(docId)
+          && isValidUserProfile(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'careerGoal', 'dailyStudyGoalM',
+              'dailyWorkGoalM', 'socialLimitM', 'targetSleepH', 'updatedAt'
+            ])
+          );
+        allow delete: if isAdmin() && isValidId(userId) && isValidId(docId);
+      }
+
+      match /settings/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isVerifiedOwner(userId) || isAdmin());
+        allow list: if isEmailVerified() && resource.data.userId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(docId)
+          && isValidUserSettings(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(docId)
+          && isValidUserSettings(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'timezone', 'language', 'monitoringPaused', 'consentGranted',
+              'sleepWindowStart', 'wakeWindowTarget', 'strictnessLevel', 'updatedAt'
+            ])
+          );
+        allow delete: if isAdmin() && isValidId(userId) && isValidId(docId);
+      }
+
+      match /tasks/{taskId} {
+        allow get: if isValidId(userId) && isValidId(taskId) && (isVerifiedOwner(userId) || isAdmin());
+        allow list: if isEmailVerified() && resource.data.userId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(taskId)
+          && incoming().id == taskId
+          && isValidTaskRecord(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(taskId)
+          && isValidTaskRecord(incoming(), userId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            (
+              existing().status != 'COMPLETED' &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'title', 'description', 'category', 'taskNature', 'priority',
+                'status', 'estimatedMinutes', 'completedMinutes', 'remainingMinutes',
+                'scheduledDate', 'deadline', 'preferredStartTime', 'preferredEndTime', 'updatedAt'
+              ])
+            ) ||
+            (
+              existing().status == 'COMPLETED' &&
+              incoming().status == 'PENDING' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            )
+          );
+        allow delete: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(taskId);
+      }
+
+      match /schedules/{scheduleId} {
+        allow get: if isValidId(userId) && isValidId(scheduleId) && (isVerifiedOwner(userId) || isAdmin());
+        allow list: if isEmailVerified() && resource.data.userId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(scheduleId)
+          && isValidScheduleSnapshot(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(scheduleId)
+          && isValidScheduleSnapshot(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'algorithm', 'dateKey', 'summary', 'feasible', 'outdated', 'updatedAt'
+            ])
+          );
+        allow delete: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(scheduleId);
+      }
+
+      match /screenTime/{recordId} {
+        allow get: if isValidId(userId) && isValidId(recordId) && (isVerifiedOwner(userId) || isAdmin());
+        allow list: if isEmailVerified() && resource.data.userId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(recordId)
+          && isValidScreenTimeRecord(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(recordId)
+          && isValidScreenTimeRecord(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['durationSec', 'categorySlug', 'confidence', 'updatedAt'])
+          );
+        allow delete: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(recordId);
+      }
+
+      match /websiteActivity/{recordId} {
+        allow get: if isValidId(userId) && isValidId(recordId) && (isVerifiedOwner(userId) || isAdmin());
+        allow list: if isEmailVerified() && resource.data.userId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(recordId)
+          && isValidWebsiteActivityRecord(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(recordId)
+          && isValidWebsiteActivityRecord(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'siteName', 'categorySlug', 'durationSec', 'visitCount', 'trackingSource', 'confidence', 'updatedAt'
+            ])
+          );
+        allow delete: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(recordId);
+      }
+
+      match /websiteCategories/{ruleId} {
+        allow get: if isValidId(userId) && isValidId(ruleId) && (isVerifiedOwner(userId) || isAdmin());
+        allow list: if isEmailVerified() && resource.data.userId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(ruleId)
+          && isValidWebsiteCategoryRule(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(ruleId)
+          && isValidWebsiteCategoryRule(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['categorySlug', 'updatedAt'])
+          );
+        allow delete: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(ruleId);
+      }
+
+      match /websiteLimits/{limitId} {
+        allow get: if isValidId(userId) && isValidId(limitId) && (isVerifiedOwner(userId) || isAdmin());
+        allow list: if isEmailVerified() && resource.data.userId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(limitId)
+          && isValidWebsiteLimitRule(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(limitId)
+          && isValidWebsiteLimitRule(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'dailyLimitMin', 'timedAccessMin', 'strictBlock', 'enabled', 'updatedAt'
+            ])
+          );
+        allow delete: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(limitId);
+      }
+
+      match /focusSessions/{sessionId} {
+        allow get: if isValidId(userId) && isValidId(sessionId) && (isVerifiedOwner(userId) || isAdmin());
+        allow list: if isEmailVerified() && resource.data.userId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(sessionId)
+          && isValidFocusSessionRecord(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(sessionId)
+          && isValidFocusSessionRecord(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            (
+              existing().status in ['RUNNING', 'PAUSED'] &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['actualDurationSec', 'status', 'updatedAt'])
+            )
+          );
+        allow delete: if isAdmin() && isValidId(userId) && isValidId(sessionId);
+      }
+
+      match /interventions/{interventionId} {
+        allow get: if isValidId(userId) && isValidId(interventionId) && (isVerifiedOwner(userId) || isAdmin());
+        allow list: if isEmailVerified() && resource.data.userId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(interventionId)
+          && isValidInterventionRecord(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(interventionId)
+          && isValidInterventionRecord(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['userResponse', 'updatedAt'])
+          );
+        allow delete: if isAdmin() && isValidId(userId) && isValidId(interventionId);
+      }
+
+      match /analytics/{analyticsId} {
+        allow get: if isValidId(userId) && isValidId(analyticsId) && (isVerifiedOwner(userId) || isAdmin());
+        allow list: if isEmailVerified() && resource.data.userId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(analyticsId)
+          && isValidAnalyticsSnapshot(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(analyticsId)
+          && isValidAnalyticsSnapshot(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'disciplineScore', 'productiveMin', 'distractingMin', 'focusMin', 'updatedAt'
+            ])
+          );
+        allow delete: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(analyticsId);
+      }
+
+      match /dailyGoals/{goalId} {
+        allow get: if isValidId(userId) && isValidId(goalId) && (isVerifiedOwner(userId) || isAdmin());
+        allow list: if isEmailVerified() && resource.data.userId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(goalId)
+          && isValidDailyGoalRecord(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(goalId)
+          && isValidDailyGoalRecord(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'targetMinutes', 'completedMinutes', 'completed', 'updatedAt'
+            ])
+          );
+        allow delete: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(goalId);
+      }
+
+      match /motivationalQuotes/{quoteId} {
+        allow get: if isValidId(userId) && isValidId(quoteId) && (isVerifiedOwner(userId) || isAdmin());
+        allow list: if isEmailVerified() && resource.data.userId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(quoteId)
+          && isValidMotivationalQuoteRecord(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(quoteId)
+          && isValidMotivationalQuoteRecord(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['text', 'author', 'category', 'updatedAt'])
+          );
+        allow delete: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(quoteId);
+      }
+    }
+  }
+}

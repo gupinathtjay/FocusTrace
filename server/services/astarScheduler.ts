@@ -10,10 +10,18 @@ export interface RecomputeAStarOptions {
   dateKey?: string;
   currentTimeMin?: number;
   sleepStartMin?: number;
+  allowEmergencyExtension?: boolean;
   fixedCommitments?: Array<{ title: string; startMin: number; endMin: number }>;
   emitSync?: boolean;
   includeHistoricalFeedbackRecord?: boolean;
 }
+
+const PRIORITY_SORT_RANK: Record<string, number> = {
+  CRITICAL: 0,
+  HIGH: 1,
+  MEDIUM: 2,
+  LOW: 3,
+};
 
 async function computeAndPersistAStar(
   userId: string,
@@ -24,7 +32,7 @@ async function computeAndPersistAStar(
   const local = getLocalTimeParts(tz);
   const dateKey = options.dateKey || local.dateKey;
 
-  const [tasks, schedule, feedbackBundle] = await Promise.all([
+  const [rawTasks, schedule, feedbackBundle] = await Promise.all([
     prisma.task.findMany({
       where: {
         userId,
@@ -33,13 +41,17 @@ async function computeAndPersistAStar(
           { scheduledDate: { lt: dateKey }, status: { not: 'COMPLETED' } },
         ],
       },
-      orderBy: [{ priority: 'asc' }, { createdAt: 'asc' }],
+      orderBy: [{ createdAt: 'asc' }],
     }),
     prisma.dailySchedule.findUnique({
       where: { userId_dateKey: { userId, dateKey } },
     }),
     buildAlgorithmFeedback(userId, options.includeHistoricalFeedbackRecord ?? false),
   ]);
+
+  const tasks = [...rawTasks].sort(
+    (a, b) => (PRIORITY_SORT_RANK[a.priority] ?? 9) - (PRIORITY_SORT_RANK[b.priority] ?? 9)
+  );
 
   const savedSlots = schedule ? JSON.parse(schedule.slotsJson) : [];
   const fixedCommitments =
@@ -52,6 +64,7 @@ async function computeAndPersistAStar(
   const astarInput = {
     currentTimeMin: options.currentTimeMin ?? local.minutesFromMidnight,
     sleepStartMin,
+    allowEmergencyExtension: options.allowEmergencyExtension ?? false,
     fixedCommitments,
     tasks: tasks.map((t) => {
       let deadlineMin: number | null = null;
@@ -76,6 +89,9 @@ async function computeAndPersistAStar(
         status: t.status,
         prerequisiteTaskId: t.prerequisiteTaskId,
         deadlineMin,
+        deadlineIso: t.deadline ? new Date(t.deadline).toISOString() : null,
+        preferredStartTimeMin: parseHHMMToMinutes(t.preferredStartTime),
+        preferredEndTimeMin: parseHHMMToMinutes(t.preferredEndTime),
       };
     }),
     historicalFeedback: feedbackBundle.astarFeedback,
@@ -108,12 +124,20 @@ async function computeAndPersistAStar(
       deadlineWarningsJson: JSON.stringify(result.deadlineWarnings),
       suggestedSessionMin: result.suggestedSessionMin,
       alternativeScheduleJson: result.alternativeSchedule ? JSON.stringify(result.alternativeSchedule) : null,
+      resultJson: JSON.stringify(result),
+      outdated: false,
       gCost: result.gCost,
       hCost: result.hCost,
       fCost: result.fCost,
       nodesExpanded: result.nodesExpanded,
       explanation: result.explanation,
     },
+  });
+
+  // Mark previous AO* results outdated when A* schedule changes (skip if called internally inside AO*/intervention)
+  await prisma.aOStarPlanningResult.updateMany({
+    where: { userId, outdated: false },
+    data: { outdated: true },
   });
 
   if (options.emitSync !== false) {

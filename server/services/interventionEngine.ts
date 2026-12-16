@@ -10,6 +10,7 @@ import { runAOStarPlanner, runAStarPlanner } from './pythonBridge';
 import { selectContextualQuote } from './quotations';
 import { emitUserSyncEvent } from '../sync';
 import { buildAlgorithmFeedback, recomputeAnalyticsForUser } from './effectivenessAnalytics';
+import { normalizeDomain } from '../../src/utils/websiteCategories';
 
 export interface InterventionAttemptInput {
   userId: string;
@@ -135,14 +136,98 @@ export async function processAppOpenAttempt(input: InterventionAttemptInput) {
     recentLaunchDedup.set(`${userId}:${appLower}`, { sig: input.launchSignature, at: Date.now() });
   }
 
-  // 1. Deterministic Daily Task Completion Verification
-  const tasks = await prisma.task.findMany({
-    where: {
-      userId,
-      scheduledDate: localParts.dateKey,
-    },
-    orderBy: [{ priority: 'asc' }, { deadline: 'asc' }],
+  // 1. Deterministic Daily Task Completion Verification & Website Limit Evaluation
+  const [tasks, websiteVisits, websiteLimits, userProfile, todayActivities] = await Promise.all([
+    prisma.task.findMany({
+      where: {
+        userId,
+        scheduledDate: localParts.dateKey,
+      },
+      orderBy: [{ priority: 'asc' }, { deadline: 'asc' }],
+    }),
+    prisma.websiteVisit.findMany({
+      where: { userId, dateKey: localParts.dateKey },
+    }),
+    prisma.websiteLimit.findMany({
+      where: { userId, enabled: true },
+    }),
+    prisma.userProfile.findUnique({ where: { userId } }),
+    prisma.activityLog.findMany({ where: { userId, dateKey: localParts.dateKey } }),
+  ]);
+
+  let distractingMin = 0;
+  let socialMediaMin = 0;
+  let entertainmentMin = 0;
+  let productiveMin = 0;
+  let topDistractingDomain: string | null = null;
+  let topDistractingSec = 0;
+  const domainSecMap = new Map<string, number>();
+
+  for (const w of websiteVisits) {
+    const dom = normalizeDomain(w.domain) || w.domain.toLowerCase();
+    domainSecMap.set(dom, (domainSecMap.get(dom) ?? 0) + w.durationSec);
+    const mins = Math.round(w.durationSec / 60);
+    if (w.categorySlug === 'social_media') {
+      socialMediaMin += mins;
+      distractingMin += mins;
+    } else if (w.categorySlug === 'entertainment') {
+      entertainmentMin += mins;
+      distractingMin += mins;
+    } else if (w.categorySlug === 'productive' || w.categorySlug === 'productivity') {
+      productiveMin += mins;
+    }
+    if (w.isDistracting && w.durationSec > topDistractingSec) {
+      topDistractingSec = w.durationSec;
+      topDistractingDomain = dom;
+    }
+  }
+
+  const exceededLimits: Array<{ domain: string; usedMin: number; limitMin: number }> = [];
+  for (const lim of websiteLimits) {
+    const domKey = normalizeDomain(lim.domain) || lim.domain.toLowerCase();
+    const usedMin = Math.round((domainSecMap.get(domKey) ?? 0) / 60);
+    if (usedMin >= lim.dailyLimitMin) {
+      exceededLimits.push({ domain: lim.domain, usedMin, limitMin: lim.dailyLimitMin });
+    }
+  }
+
+  const candidateDomain = normalizeDomain(appName) || appLower;
+  const matchedLimit = websiteLimits.find((l) => {
+    const ld = (normalizeDomain(l.domain) || l.domain).toLowerCase();
+    const ldBase = ld.split('.')[0];
+    return ld === candidateDomain || ldBase === appLower;
   });
+
+  const strictnessLevel = intSettings?.strictnessLevel ?? 2;
+  const matchedUsedTodayMin = matchedLimit
+    ? Math.round((domainSecMap.get((normalizeDomain(matchedLimit.domain) || matchedLimit.domain).toLowerCase()) ?? 0) / 60)
+    : 0;
+
+  const websiteLimitInfo = matchedLimit
+    ? {
+        domain: matchedLimit.domain,
+        usedTodayMin: matchedUsedTodayMin,
+        dailyLimitMin: matchedLimit.dailyLimitMin,
+        timedAccessMin: matchedLimit.timedAccessMin,
+        strictBlock: matchedLimit.strictBlock,
+        exceeded: matchedUsedTodayMin >= matchedLimit.dailyLimitMin,
+      }
+    : null;
+
+  if (websiteLimitInfo && websiteLimitInfo.exceeded && (websiteLimitInfo.strictBlock || strictnessLevel >= 4)) {
+    return {
+      intervene: true,
+      blocked: true,
+      blockedUntil: new Date(Date.now() + (intSettings?.blockDurationMin ?? 25) * 60_000).toISOString(),
+      reason: 'WEBSITE_LIMIT_EXCEEDED',
+      interventionMode: 'STRICT' as const,
+      websiteLimitInfo,
+      appName,
+      currentTime: localParts.formattedTime,
+      timeframe,
+      strictnessLevel,
+    };
+  }
 
   const sleepStartStr = userSettings?.sleepWindowStart || '23:30';
   const sleepStartMin = parseHHMMToMinutes(sleepStartStr) ?? 23 * 60 + 30;
@@ -157,7 +242,7 @@ export async function processAppOpenAttempt(input: InterventionAttemptInput) {
   const mandatoryOnly = intSettings?.interveneOnMandatoryOnly ?? true;
   const activePendingCount = mandatoryOnly ? metrics.mandatoryPending : metrics.pendingTasks;
 
-  if (activePendingCount === 0) {
+  if (activePendingCount === 0 && !websiteLimitInfo?.exceeded) {
     return {
       intervene: false,
       reason: 'ALL_MANDATORY_TASKS_COMPLETED',
@@ -211,6 +296,9 @@ export async function processAppOpenAttempt(input: InterventionAttemptInput) {
       deadlineMin: t.deadline
         ? getLocalTimeParts(timezone, new Date(t.deadline)).minutesFromMidnight
         : null,
+      deadlineIso: t.deadline ? new Date(t.deadline).toISOString() : null,
+      preferredStartTimeMin: parseHHMMToMinutes(t.preferredStartTime),
+      preferredEndTimeMin: parseHHMMToMinutes(t.preferredEndTime),
     })),
     historicalFeedback: feedbackBundle.astarFeedback,
   };
@@ -232,6 +320,8 @@ export async function processAppOpenAttempt(input: InterventionAttemptInput) {
       alternativeScheduleJson: astarResult.alternativeSchedule
         ? JSON.stringify(astarResult.alternativeSchedule)
         : null,
+      resultJson: JSON.stringify(astarResult),
+      outdated: false,
       gCost: astarResult.gCost,
       hCost: astarResult.hCost,
       fCost: astarResult.fCost,
@@ -257,11 +347,17 @@ export async function processAppOpenAttempt(input: InterventionAttemptInput) {
   ).length;
   const acceptanceRate = pastResults.length > 0 ? acceptedCount / pastResults.length : 0.6;
 
-  const strictnessLevel = intSettings?.strictnessLevel ?? 2;
+  const criticalPending = tasks.filter((t) => t.status !== 'COMPLETED' && t.priority === 'CRITICAL').length;
+  const dailyProductiveMin = Math.round(
+    todayActivities
+      .filter((a) => a.categorySlug === 'productive' || a.sourceType === 'FOCUS_SESSION')
+      .reduce((s, a) => s + a.durationSec, 0) / 60
+  );
   const aostarInput = {
     strictnessLevel,
     pendingTaskCount: metrics.pendingTasks,
     mandatoryPending: metrics.mandatoryPending,
+    criticalPending,
     overdueCount: metrics.overdueTasks,
     closestDeadlineMin: metrics.closestDeadlineTask?.minutesUntil ?? null,
     distractionFrequency: pastInterventionsCount + 1,
@@ -269,6 +365,21 @@ export async function processAppOpenAttempt(input: InterventionAttemptInput) {
     availableTimeMin: availableMinutes,
     historicalAcceptanceRate: acceptanceRate,
     isLateNight: timeframe === 'late_night',
+    astarSummary: {
+      feasible: astarResult.feasible,
+      recommendedTaskTitle: astarResult.recommendedTaskTitle,
+      deferredCount: astarResult.deferredTasks.length,
+    },
+    websiteSummary: {
+      distractingMin,
+      socialMediaMin,
+      entertainmentMin,
+      productiveMin,
+      topDistractingDomain,
+      exceededLimits,
+    },
+    dailyGoalTargetMin: (userProfile?.dailyStudyGoalM ?? 120) + (userProfile?.dailyWorkGoalM ?? 180),
+    dailyProductiveMin,
     historicalFeedback: feedbackBundle.aostarFeedback,
   };
 
@@ -282,6 +393,8 @@ export async function processAppOpenAttempt(input: InterventionAttemptInput) {
       rootNode: aostarResult.rootNode,
       selectedActions: JSON.stringify(aostarResult.selectedActions),
       solutionGraphJson: JSON.stringify(aostarResult.solutionGraph),
+      resultJson: JSON.stringify(aostarResult),
+      outdated: false,
       totalCost: aostarResult.totalCost,
       netUtility: aostarResult.netUtility,
       explanation: aostarResult.explanation,
@@ -354,17 +467,28 @@ export async function processAppOpenAttempt(input: InterventionAttemptInput) {
 
   await recomputeAnalyticsForUser(userId, { emitSync: false, recordAlgorithmFeedback: false });
 
+  const interventionMode: 'GENTLE' | 'FOCUS' | 'STRICT' | 'TIMED_ACCESS' =
+    strictnessLevel >= 3 || websiteLimitInfo?.strictBlock
+      ? 'STRICT'
+      : websiteLimitInfo && !websiteLimitInfo.strictBlock
+      ? 'TIMED_ACCESS'
+      : strictnessLevel === 2
+      ? 'FOCUS'
+      : 'GENTLE';
+
   const payload = {
     intervene: true,
     blocked: false,
     interventionId: interventionEvent.id,
+    interventionMode,
+    websiteLimitInfo,
     appName,
     sourcePlatform,
     currentTime: localParts.formattedTime,
     timezone,
     timeframe,
     strictnessLevel,
-    snoozeDurationMin: intSettings?.snoozeDurationMin ?? 10,
+    snoozeDurationMin: websiteLimitInfo?.timedAccessMin ?? intSettings?.snoozeDurationMin ?? 10,
     blockDurationMin: intSettings?.blockDurationMin ?? 25,
     allowEmergencyOverride: intSettings?.allowEmergencyOverride ?? true,
     metrics,

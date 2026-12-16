@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FocusTrace</string>
+    <string name="focus_browser_title">FocusTrace Study Browser</string>
+    <string name="accessibility_service_label">FocusTrace Website Domain Detector</string>
+    <string name="accessibility_service_description">
+        Optional privacy-scoped detector that reads only the active website hostname (domain) in supported mobile browsers to enforce daily website limits. Never inspects page contents, passwords, keystrokes, or private messages.
+    </string>
+</resources>

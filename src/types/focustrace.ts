@@ -80,12 +80,14 @@ export interface TaskItem {
   description: string | null;
   category: 'daily' | 'study' | 'programming' | 'assignment' | 'work';
   taskNature: 'MANDATORY' | 'OPTIONAL' | 'HABIT' | 'CAREER_GOAL';
-  priority: 'HIGH' | 'MEDIUM' | 'LOW';
+  priority: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
   status: 'PENDING' | 'IN_PROGRESS' | 'COMPLETED';
   estimatedMinutes: number;
   completedMinutes: number;
   deadline: string | null;
   scheduledDate: string;
+  preferredStartTime: string | null;
+  preferredEndTime: string | null;
   prerequisiteTaskId: string | null;
   completedAt: string | null;
   sourceDevice: string | null;
@@ -162,44 +164,44 @@ export interface DailyRoutineItem {
   notes: string | null;
 }
 
+export interface AStarSlot {
+  rank?: number;
+  taskId: string;
+  title: string;
+  category: string;
+  priority: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | string;
+  taskNature: string;
+  durationMin: number;
+  startTime: string;
+  endTime: string;
+  deadline?: string | null;
+  preferredWindow?: string | null;
+  stepCost: number;
+  schedulingExplanation?: string;
+}
+
 export interface AStarResultPayload {
   algorithm: string;
   feasible: boolean;
+  outdated?: boolean;
   recommendedTaskId: string | null;
   recommendedTaskTitle: string | null;
-  recommendedSequence: Array<{
-    taskId: string;
-    title: string;
-    category: string;
-    priority: string;
-    taskNature: string;
-    durationMin: number;
-    startTime: string;
-    endTime: string;
-    stepCost: number;
-  }>;
-  scheduledSlots: Array<{
-    taskId: string;
-    title: string;
-    category: string;
-    priority: string;
-    taskNature: string;
-    durationMin: number;
-    startTime: string;
-    endTime: string;
-    stepCost: number;
-  }>;
+  recommendedSequence: AStarSlot[];
+  scheduledSlots: AStarSlot[];
+  priorityRankings?: AStarSlot[];
   deferredTasks: Array<{
     taskId: string;
     title: string;
     priority: string;
     taskNature: string;
     durationMin: number;
+    deadline?: string | null;
     reason: string;
   }>;
   estimatedCompletionMin: number;
   totalWorkloadMin: number;
   availableMinutes: number;
+  totalTasksProcessed?: number;
   suggestedSessionMin: number;
   deadlineWarnings: string[];
   conflicts: Array<Record<string, unknown>>;
@@ -208,31 +210,155 @@ export interface AStarResultPayload {
   hCost: number;
   fCost: number;
   nodesExpanded: number;
+  executionTimeMs?: number;
   explanation: string;
 }
 
 export interface AOStarResultPayload {
   algorithm: string;
+  outdated?: boolean;
   rootNode: string;
+  detectedProblems: Array<{
+    code: string;
+    title: string;
+    severity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+    metricSummary: string;
+    impact: string;
+  }>;
+  problemSeveritySummary: string;
   chosenStrategy: string;
   selectedActions: string[];
-  actionDetails: Array<{ code: string; name: string; baseCost: number; baseBenefit: number }>;
+  actionDetails: Array<{
+    code: string;
+    name: string;
+    category?: string;
+    description?: string;
+    baseCost: number;
+    baseBenefit: number;
+    netGain?: number;
+  }>;
+  stepByStepActionPlan: Array<{
+    step: number;
+    title: string;
+    category: string;
+    trigger: string;
+    durationOrRule: string;
+    expectedBenefit: string;
+  }>;
+  timeSavingRecommendations: Array<{
+    domainOrSource: string;
+    currentMin: number;
+    recommendedCapMin: number;
+    estimatedSavedMin: number;
+    action: string;
+  }>;
+  strategyBreakdown: Array<{
+    code: string;
+    strategyName: string;
+    category: string;
+    cost: number;
+    benefit: number;
+    risk: number;
+    netValue: number;
+    selected: boolean;
+  }>;
+  executionPriorityOrder: Array<{
+    rank: number;
+    actionCode: string;
+    title: string;
+    priority: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+    urgencyScore: number;
+  }>;
   solutionGraph: {
-    nodes: Array<{ id: string; label: string; type: string; cost: number; actionCode: string | null }>;
-    edges: Array<{ from: string; to: string; connector: string; arcCost: number }>;
+    nodes: Array<{
+      id: string;
+      label: string;
+      type: 'ROOT' | 'AND' | 'OR' | 'LEAF' | string;
+      cost: number;
+      benefit?: number;
+      selected?: boolean;
+      actionCode: string | null;
+      statusNote?: string;
+    }>;
+    edges: Array<{
+      from: string;
+      to: string;
+      connector: 'AND' | 'OR' | string;
+      arcCost: number;
+      selected?: boolean;
+    }>;
   };
   alternatives: Array<{
     branchId: string;
     strategyName: string;
     targetNode: string;
     totalCost: number;
+    netUtility?: number;
     selected: boolean;
+    reason?: string;
   }>;
   totalCost: number;
+  expectedBenefit?: number;
   netUtility: number;
+  nodesEvaluated?: number;
   iterations: number;
+  executionTimeMs?: number;
   solved: boolean;
   explanation: string;
+}
+
+export type WebsiteCategorySlug =
+  | 'productive'
+  | 'social_media'
+  | 'entertainment'
+  | 'productivity'
+  | 'other';
+
+export interface WebsiteActivitySummaryItem {
+  domain: string;
+  siteName: string;
+  categorySlug: WebsiteCategorySlug;
+  totalSec: number;
+  visits: number;
+  usagePercent: number;
+  isDistracting: boolean;
+  trackingSource: string;
+  confidence: 'MEASURED' | 'ESTIMATED' | string;
+  dailyLimitMin: number | null;
+  limitStatus: 'WITHIN_LIMIT' | 'NEAR_LIMIT' | 'EXCEEDED' | 'NO_LIMIT';
+}
+
+export interface WebsiteLimitItem {
+  id: string;
+  domain: string;
+  dailyLimitMin: number;
+  timedAccessMin: number;
+  strictBlock: boolean;
+  enabled: boolean;
+  usedTodayMin?: number;
+}
+
+export interface WebsiteDashboardPayload {
+  range: 'daily' | 'weekly' | 'monthly' | 'custom';
+  startDate: string;
+  endDate: string;
+  kpis: {
+    totalScreenTimeMin: number;
+    totalWebsiteTimeMin: number;
+    productiveWebsiteTimeMin: number;
+    distractingWebsiteTimeMin: number;
+    mostVisitedWebsite: { domain: string; minutes: number; visits: number } | null;
+    mostTimeConsumingWebsite: { domain: string; minutes: number } | null;
+    websiteProductivityRatio: number;
+  };
+  websites: WebsiteActivitySummaryItem[];
+  limits: WebsiteLimitItem[];
+  charts: {
+    dailyTrend: Array<{ dateKey: string; productiveMin: number; distractingMin: number; otherMin: number }>;
+    topWebsites: Array<{ domain: string; minutes: number; categorySlug: WebsiteCategorySlug }>;
+    categorySplit: Array<{ category: string; minutes: number }>;
+  };
+  sourceBreakdown: Array<{ trackingSource: string; confidence: string; totalMin: number; domainsCount: number }>;
 }
 
 export interface InterventionPayload {
@@ -241,6 +367,15 @@ export interface InterventionPayload {
   blockedUntil?: string | null;
   reason?: string;
   interventionId?: string;
+  interventionMode?: 'GENTLE' | 'FOCUS' | 'STRICT' | 'TIMED_ACCESS';
+  websiteLimitInfo?: {
+    domain: string;
+    usedTodayMin: number;
+    dailyLimitMin: number;
+    timedAccessMin: number;
+    strictBlock: boolean;
+    exceeded: boolean;
+  } | null;
   appName: string;
   sourcePlatform?: string;
   currentTime: string;

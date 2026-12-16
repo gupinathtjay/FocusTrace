@@ -1,0 +1,280 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user's productivity profile and daily goal targets stored under users/{uid}/profile/main.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "emailVerified": { "type": "boolean" },
+        "careerGoal": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "dailyStudyGoalM": { "type": "number" },
+        "dailyWorkGoalM": { "type": "number" },
+        "socialLimitM": { "type": "number" },
+        "targetSleepH": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "email", "emailVerified", "createdAt", "updatedAt"]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "User tracking consent, sleep window, strictness level, and sync preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "timezone": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "language": { "type": "string", "enum": ["en", "bn"] },
+        "monitoringPaused": { "type": "boolean" },
+        "consentGranted": { "type": "boolean" },
+        "sleepWindowStart": { "type": "string", "minLength": 4, "maxLength": 5 },
+        "wakeWindowTarget": { "type": "string", "minLength": 4, "maxLength": 5 },
+        "strictnessLevel": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "timezone", "language", "monitoringPaused", "consentGranted", "strictnessLevel", "createdAt", "updatedAt"]
+    },
+    "TaskRecord": {
+      "title": "TaskRecord",
+      "description": "Synchronized user task with Critical/High/Medium/Low priority and 1-480m durations.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 600 },
+        "category": { "type": "string", "enum": ["daily", "study", "programming", "assignment", "work"] },
+        "taskNature": { "type": "string", "enum": ["MANDATORY", "OPTIONAL", "HABIT", "CAREER_GOAL"] },
+        "priority": { "type": "string", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"] },
+        "status": { "type": "string", "enum": ["PENDING", "IN_PROGRESS", "COMPLETED"] },
+        "estimatedMinutes": { "type": "number" },
+        "completedMinutes": { "type": "number" },
+        "remainingMinutes": { "type": "number" },
+        "scheduledDate": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "deadline": { "type": "string", "maxLength": 40 },
+        "preferredStartTime": { "type": "string", "maxLength": 5 },
+        "preferredEndTime": { "type": "string", "maxLength": 5 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "title", "category", "taskNature", "priority", "status", "estimatedMinutes", "completedMinutes", "scheduledDate", "createdAt", "updatedAt"]
+    },
+    "ScheduleSnapshot": {
+      "title": "ScheduleSnapshot",
+      "description": "Latest A* or AO* algorithm output synced for cross-device access.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "algorithm": { "type": "string", "enum": ["A_STAR", "AO_STAR"] },
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "summary": { "type": "string", "maxLength": 1000 },
+        "feasible": { "type": "boolean" },
+        "outdated": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "algorithm", "dateKey", "summary", "createdAt", "updatedAt"]
+    },
+    "ScreenTimeRecord": {
+      "title": "ScreenTimeRecord",
+      "description": "Application-level screen time captured by Android UsageStatsManager or Windows agent (separate from website domains).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "appName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "packageName": { "type": "string", "maxLength": 160 },
+        "categorySlug": { "type": "string", "enum": ["productive", "entertainment", "communication", "utility"] },
+        "durationSec": { "type": "number" },
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "sourceOrigin": { "type": "string", "enum": ["ANDROID_APP", "WINDOWS_AGENT", "EXTENSION", "WEB"] },
+        "measurementSource": { "type": "string", "enum": ["ANDROID_USAGE_STATS", "WINDOWS_ACTIVE_WINDOW", "WEB_MANUAL"] },
+        "confidence": { "type": "string", "enum": ["MEASURED", "ESTIMATED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "appName", "categorySlug", "durationSec", "dateKey", "sourceOrigin", "confidence", "createdAt", "updatedAt"]
+    },
+    "WebsiteActivityRecord": {
+      "title": "WebsiteActivityRecord",
+      "description": "Individual website domain active duration tracked via Chrome Extension, FocusTrace Android Browser, or consent Accessibility.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "domain": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "siteName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "categorySlug": { "type": "string", "enum": ["productive", "social_media", "entertainment", "productivity", "other"] },
+        "durationSec": { "type": "number" },
+        "visitCount": { "type": "number" },
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "trackingSource": { "type": "string", "enum": ["CHROME_EXTENSION", "ANDROID_FOCUS_BROWSER", "CHROME_ACCESSIBILITY", "WEB_MANUAL"] },
+        "confidence": { "type": "string", "enum": ["MEASURED", "ESTIMATED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "domain", "siteName", "categorySlug", "durationSec", "visitCount", "dateKey", "trackingSource", "confidence", "createdAt", "updatedAt"]
+    },
+    "WebsiteCategoryRule": {
+      "title": "WebsiteCategoryRule",
+      "description": "User-customized domain category override.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "domain": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "categorySlug": { "type": "string", "enum": ["productive", "social_media", "entertainment", "productivity", "other"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "domain", "categorySlug", "createdAt", "updatedAt"]
+    },
+    "WebsiteLimitRule": {
+      "title": "WebsiteLimitRule",
+      "description": "Per-website daily usage limit and restriction mode.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "domain": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "dailyLimitMin": { "type": "number" },
+        "timedAccessMin": { "type": "number" },
+        "strictBlock": { "type": "boolean" },
+        "enabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "domain", "dailyLimitMin", "strictBlock", "enabled", "createdAt", "updatedAt"]
+    },
+    "FocusSessionRecord": {
+      "title": "FocusSessionRecord",
+      "description": "Synchronized focus timer session.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "taskId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "plannedDurationMin": { "type": "number" },
+        "actualDurationSec": { "type": "number" },
+        "status": { "type": "string", "enum": ["RUNNING", "PAUSED", "COMPLETED", "ABANDONED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "plannedDurationMin", "actualDurationSec", "status", "createdAt", "updatedAt"]
+    },
+    "InterventionRecord": {
+      "title": "InterventionRecord",
+      "description": "Accountability intervention event and user response outcome.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "appOrDomain": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "mode": { "type": "string", "enum": ["GENTLE", "FOCUS", "STRICT", "TIMED_ACCESS"] },
+        "aostarStrategy": { "type": "string", "maxLength": 120 },
+        "userResponse": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "appOrDomain", "mode", "createdAt", "updatedAt"]
+    },
+    "AnalyticsSnapshot": {
+      "title": "AnalyticsSnapshot",
+      "description": "Aggregated daily/weekly productivity metrics and discipline score.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "disciplineScore": { "type": "number" },
+        "productiveMin": { "type": "number" },
+        "distractingMin": { "type": "number" },
+        "focusMin": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "dateKey", "disciplineScore", "createdAt", "updatedAt"]
+    },
+    "DailyGoalRecord": {
+      "title": "DailyGoalRecord",
+      "description": "Daily productivity & study goal tracking record.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "targetMinutes": { "type": "number" },
+        "completedMinutes": { "type": "number" },
+        "completed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "dateKey", "title", "targetMinutes", "completedMinutes", "completed", "createdAt", "updatedAt"]
+    },
+    "MotivationalQuoteRecord": {
+      "title": "MotivationalQuoteRecord",
+      "description": "User's custom or synced motivational quotation record.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "text": { "type": "string", "minLength": 3, "maxLength": 400 },
+        "author": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "text", "author", "category", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/profile/{docId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile PII isolated to the verified account owner."
+    },
+    "/users/{userId}/settings/{docId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "User tracking consent, strictness, and timezone settings."
+    },
+    "/users/{userId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/TaskRecord" },
+      "description": "Synchronized tasks created by the verified owner."
+    },
+    "/users/{userId}/schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/ScheduleSnapshot" },
+      "description": "A* and AO* schedule snapshots."
+    },
+    "/users/{userId}/screenTime/{recordId}": {
+      "schema": { "$ref": "#/entities/ScreenTimeRecord" },
+      "description": "App-level screen time telemetry (Android UsageStatsManager / Windows Agent)."
+    },
+    "/users/{userId}/websiteActivity/{recordId}": {
+      "schema": { "$ref": "#/entities/WebsiteActivityRecord" },
+      "description": "Website-domain active usage records from Chrome Extension or FocusTrace Android Browser."
+    },
+    "/users/{userId}/websiteCategories/{ruleId}": {
+      "schema": { "$ref": "#/entities/WebsiteCategoryRule" },
+      "description": "Manual domain category overrides."
+    },
+    "/users/{userId}/websiteLimits/{limitId}": {
+      "schema": { "$ref": "#/entities/WebsiteLimitRule" },
+      "description": "Per-website daily usage limits."
+    },
+    "/users/{userId}/focusSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/FocusSessionRecord" },
+      "description": "Focus timer records."
+    },
+    "/users/{userId}/interventions/{interventionId}": {
+      "schema": { "$ref": "#/entities/InterventionRecord" },
+      "description": "Intervention accountability logs."
+    },
+    "/users/{userId}/analytics/{analyticsId}": {
+      "schema": { "$ref": "#/entities/AnalyticsSnapshot" },
+      "description": "Aggregated productivity analytics snapshots."
+    },
+    "/users/{userId}/dailyGoals/{goalId}": {
+      "schema": { "$ref": "#/entities/DailyGoalRecord" },
+      "description": "Daily focus and study goal targets."
+    },
+    "/users/{userId}/motivationalQuotes/{quoteId}": {
+      "schema": { "$ref": "#/entities/MotivationalQuoteRecord" },
+      "description": "User custom motivational quotes."
+    }
+  }
+}

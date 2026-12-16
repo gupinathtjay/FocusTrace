@@ -283,8 +283,8 @@ export function classifyEmailAuthError(
     return {
       tone: 'warning',
       title: 'Choose a stronger password',
-      message: 'Firebase requires at least 6 characters for account passwords.',
-      suggestion: 'Use 8+ characters mixing letters and numbers for stronger account protection.',
+      message: 'FocusTrace requires at least 12 characters with uppercase, lowercase, a number, and a special character.',
+      suggestion: 'Follow all 5 password checklist rules below.',
       code,
     };
   }
@@ -294,6 +294,16 @@ export function classifyEmailAuthError(
       tone: 'warning',
       title: 'Invalid email format',
       message: 'Please enter a valid email address (for example, name@example.com).',
+      code,
+    };
+  }
+
+  if (code === 'auth/expired-action-code' || code === 'auth/invalid-action-code') {
+    return {
+      tone: 'warning',
+      title: 'Verification or reset link expired',
+      message: 'This email action link has expired or has already been used.',
+      suggestion: 'Request a fresh verification or password reset email and use the newest link.',
       code,
     };
   }
@@ -335,6 +345,49 @@ export function classifyEmailAuthError(
     message: `Unable to ${verb} right now.`,
     suggestion: 'Please verify your email and try again.',
     code,
+  };
+}
+
+export interface PasswordStrengthResult {
+  valid: boolean;
+  score: number; // 0..5
+  label: 'Weak' | 'Fair' | 'Strong' | 'Very Strong';
+  checks: {
+    minLength: boolean;
+    uppercase: boolean;
+    lowercase: boolean;
+    number: boolean;
+    special: boolean;
+  };
+  errors: string[];
+}
+
+export function validateStrongPassword(password: string): PasswordStrengthResult {
+  const checks = {
+    minLength: password.length >= 12,
+    uppercase: /[A-Z]/.test(password),
+    lowercase: /[a-z]/.test(password),
+    number: /[0-9]/.test(password),
+    special: /[^A-Za-z0-9]/.test(password),
+  };
+
+  const errors: string[] = [];
+  if (!checks.minLength) errors.push('At least 12 characters');
+  if (!checks.uppercase) errors.push('At least 1 uppercase letter');
+  if (!checks.lowercase) errors.push('At least 1 lowercase letter');
+  if (!checks.number) errors.push('At least 1 number');
+  if (!checks.special) errors.push('At least 1 special character (!@#$%^&*)');
+
+  const score = Object.values(checks).filter(Boolean).length;
+  const label: PasswordStrengthResult['label'] =
+    score <= 2 ? 'Weak' : score <= 4 ? 'Fair' : password.length >= 16 ? 'Very Strong' : 'Strong';
+
+  return {
+    valid: errors.length === 0,
+    score,
+    label,
+    checks,
+    errors,
   };
 }
 

@@ -1,18 +1,17 @@
-# FocusTrace — Chromium Browser Extension Setup (`clients/browser_extension/`)
+# FocusTrace Chromium Browser Extension (`clients/browser_extension`)
 
-The Manifest V3 extension (`clients/browser_extension/`) detects active tab navigations to distracting domains (`facebook.com`, `instagram.com`, `youtube.com`, `tiktok.com`), triggers `/api/interventions/attempt`, and logs domain durations to `/api/activity` with unique `dedupKey` values.
+## Included Manifest V3 Files
+- `manifest.json` — MV3 permissions: `tabs`, `storage`, `alarms`, `notifications`, `idle`
+- `background.js` — Service worker tracking active tab focus (`tabs.onActivated`, `tabs.onUpdated`, `windows.onFocusChanged`, `idle.onStateChanged`), excluding `incognito` tabs and local URLs, queuing offline domain visits, syncing batches to `POST /api/websites/sync` (`CHROME_EXTENSION` / `MEASURED`), and enforcing strict website limits via `blocked.html`
+- `popup.html` & `popup.js` — Connect with Backend API base & Bearer/Firebase ID token, toggle Pause Tracking, view queued sync status and today's captured domains
+- `blocked.html` & `blocked.js` — Distraction block screen shown when strict domain limits or FocusTrace strict interventions trigger
 
-## 1. Load Unpacked in Chrome / Edge / Brave
-1. Open `chrome://extensions/` in Chromium.
-2. Enable **Developer mode** (top right).
+## Installation in Chrome / Edge / Brave
+1. Open `chrome://extensions` (or `edge://extensions`).
+2. Enable **Developer mode**.
 3. Click **Load unpacked** and select the `clients/browser_extension` folder.
+4. Click the extension toolbar icon, confirm API Base (`http://localhost:3000/api` for local dev), paste your FocusTrace session token, and click **Connect & Sync Extension**.
 
-## 2. Configure Server & Token
-1. Click the **FocusTrace Guard** toolbar icon (`popup.html`).
-2. Enter your FocusTrace Server URL (default `http://localhost:3000`) and Bearer Token.
-3. Click **Save & Register Extension** to register a `CHROMIUM_EXTENSION` device via `POST /api/devices/register`.
-
-## 3. How Intervention Works
-- `background.js` listens to `chrome.tabs.onUpdated` and `chrome.tabs.onActivated`.
-- When navigating to a distracting host, it queries `/api/interventions/attempt` (`sourcePlatform: "EXTENSION"`).
-- If `intervene: true`, it opens or focuses the FocusTrace dashboard intervention overlay so the user sees pending tasks, A* next recommendation, AO* strategy, and a contextual career quote.
+## Privacy Guarantees
+- Captures **hostname/domain only** (never full paths, query parameters, page content, or form inputs).
+- Automatically skips Incognito / InPrivate tabs and browser internal pages.

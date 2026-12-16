@@ -9,17 +9,18 @@ import {
   resolveFocusDurationForTask,
 } from './taskScheduling';
 
-test('clampTaskDuration and clampFocusDuration enforce 5..480 bounds and preserve custom values', () => {
+test('clampTaskDuration and clampFocusDuration enforce 1..480 bounds and preserve custom values', () => {
   assert.equal(clampTaskDuration(37), 37);
   assert.equal(clampTaskDuration('95'), 95);
-  assert.equal(clampTaskDuration(2), 5);
+  assert.equal(clampTaskDuration(2), 2);
+  assert.equal(clampTaskDuration(0), 1);
   assert.equal(clampTaskDuration(720), 480);
-  assert.equal(clampTaskDuration(''), 5);
+  assert.equal(clampTaskDuration(''), 1);
   assert.equal(clampTaskDuration(Number.NaN), 45);
 
   assert.equal(clampFocusDuration(180), 180);
-  assert.equal(clampFocusDuration(240), 240);
-  assert.equal(clampFocusDuration(3), 5);
+  assert.equal(clampFocusDuration(300), 300);
+  assert.equal(clampFocusDuration(0), 1);
   assert.equal(clampFocusDuration(600), 480);
 });
 

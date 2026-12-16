@@ -15,6 +15,13 @@ import {
   computeTaskMetrics,
   getLocalTimeParts,
 } from '../../src/utils/calculations';
+import {
+  categorizeDomain,
+  inferSiteName,
+  isDistractingWebsiteCategory,
+  normalizeDomain,
+  normalizeWebsiteCategorySlug,
+} from '../../src/utils/websiteCategories';
 
 export const coreRouter = Router();
 
@@ -28,6 +35,12 @@ coreRouter.post('/auth/session', async (req, res) => {
   const identity = await verifyBearerToken(token);
   if (!identity) {
     return res.status(401).json({ error: 'Invalid Firebase or session token' });
+  }
+  if (!identity.emailVerified) {
+    return res.status(403).json({
+      error: 'Please verify your email address before accessing your workspace.',
+      code: 'EMAIL_NOT_VERIFIED',
+    });
   }
   const requestedDisplayName =
     typeof req.body?.displayName === 'string' && req.body.displayName.trim().length > 0
@@ -361,10 +374,12 @@ coreRouter.post('/tasks', requireAuth, async (req, res) => {
     description: z.string().max(600).optional().nullable(),
     category: z.enum(['daily', 'study', 'programming', 'assignment', 'work']).default('study'),
     taskNature: z.enum(['MANDATORY', 'OPTIONAL', 'HABIT', 'CAREER_GOAL']).default('MANDATORY'),
-    priority: z.enum(['HIGH', 'MEDIUM', 'LOW']).default('HIGH'),
-    estimatedMinutes: z.number().int().min(5).max(480).default(45),
+    priority: z.enum(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']).default('HIGH'),
+    estimatedMinutes: z.number().int().min(1).max(480).default(45),
     deadline: z.string().datetime().optional().nullable(),
     scheduledDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    preferredStartTime: z.string().regex(/^\d{2}:\d{2}$/).optional().nullable(),
+    preferredEndTime: z.string().regex(/^\d{2}:\d{2}$/).optional().nullable(),
     prerequisiteTaskId: z.string().optional().nullable(),
     sourceDevice: z.string().max(80).optional(),
     reminderMinutesBefore: z.number().int().min(5).max(1440).optional(),
@@ -387,6 +402,8 @@ coreRouter.post('/tasks', requireAuth, async (req, res) => {
       estimatedMinutes: d.estimatedMinutes,
       deadline: d.deadline ? new Date(d.deadline) : null,
       scheduledDate: d.scheduledDate || today,
+      preferredStartTime: d.preferredStartTime ?? null,
+      preferredEndTime: d.preferredEndTime ?? null,
       prerequisiteTaskId: d.prerequisiteTaskId || null,
       sourceDevice: d.sourceDevice || 'Web Console',
       ...(d.deadline && d.reminderMinutesBefore
@@ -402,6 +419,13 @@ coreRouter.post('/tasks', requireAuth, async (req, res) => {
     },
     include: { reminders: true },
   });
+
+  await prisma.aOStarPlanningResult
+    .updateMany({
+      where: { userId: req.user!.id, outdated: false },
+      data: { outdated: true },
+    })
+    .catch(() => {});
 
   await recomputeDisciplineScoreForDate(req.user!.id, task.scheduledDate);
   await recomputeAStarScheduleForUser(req.user!.id, {
@@ -428,12 +452,14 @@ coreRouter.patch('/tasks/:id', requireAuth, async (req, res) => {
     description: z.string().max(600).optional().nullable(),
     category: z.enum(['daily', 'study', 'programming', 'assignment', 'work']).optional(),
     taskNature: z.enum(['MANDATORY', 'OPTIONAL', 'HABIT', 'CAREER_GOAL']).optional(),
-    priority: z.enum(['HIGH', 'MEDIUM', 'LOW']).optional(),
+    priority: z.enum(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']).optional(),
     status: z.enum(['PENDING', 'IN_PROGRESS', 'COMPLETED']).optional(),
-    estimatedMinutes: z.number().int().min(5).max(480).optional(),
+    estimatedMinutes: z.number().int().min(1).max(480).optional(),
     completedMinutes: z.number().int().min(0).max(480).optional(),
     deadline: z.string().datetime().optional().nullable(),
     scheduledDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    preferredStartTime: z.string().regex(/^\d{2}:\d{2}$/).optional().nullable(),
+    preferredEndTime: z.string().regex(/^\d{2}:\d{2}$/).optional().nullable(),
     prerequisiteTaskId: z.string().optional().nullable(),
   });
   const parsed = schema.safeParse(req.body);
@@ -476,6 +502,13 @@ coreRouter.patch('/tasks/:id', requireAuth, async (req, res) => {
     });
   }
 
+  await prisma.aOStarPlanningResult
+    .updateMany({
+      where: { userId: req.user!.id, outdated: false },
+      data: { outdated: true },
+    })
+    .catch(() => {});
+
   await recomputeDisciplineScoreForDate(req.user!.id, task.scheduledDate);
   if (becomingCompleted || d.status === 'IN_PROGRESS' || d.completedMinutes !== undefined) {
     await recomputeAnalyticsForUser(req.user!.id, { emitSync: true, recordAlgorithmFeedback: false });
@@ -500,6 +533,12 @@ coreRouter.delete('/tasks/:id', requireAuth, async (req, res) => {
   if (!owned) return res.status(404).json({ error: 'Task not found' });
 
   await prisma.task.delete({ where: { id: owned.id } });
+  await prisma.aOStarPlanningResult
+    .updateMany({
+      where: { userId: req.user!.id, outdated: false },
+      data: { outdated: true },
+    })
+    .catch(() => {});
   await recomputeDisciplineScoreForDate(req.user!.id, owned.scheduledDate);
   await recomputeAStarScheduleForUser(req.user!.id, {
     dateKey: owned.scheduledDate,
@@ -585,10 +624,23 @@ coreRouter.post('/activity', requireAuth, async (req, res) => {
     deviceId: z.string().optional(),
     sourceType: z.enum(['APPLICATION', 'WEBSITE', 'FOCUS_SESSION', 'ROUTINE']).default('APPLICATION'),
     appOrDomain: z.string().min(1).max(120),
-    categorySlug: z.enum(['productive', 'entertainment', 'communication', 'utility']).default('utility'),
+    categorySlug: z
+      .enum([
+        'productive',
+        'social_media',
+        'entertainment',
+        'productivity',
+        'other',
+        'communication',
+        'utility',
+      ])
+      .optional(),
     durationSec: z.number().int().min(1).max(43200),
     launchCount: z.number().int().min(1).max(500).default(1),
     sourceOrigin: z.enum(['WINDOWS_AGENT', 'ANDROID_APP', 'EXTENSION', 'WEB']).default('WEB'),
+    trackingSource: z
+      .enum(['CHROME_EXTENSION', 'ANDROID_FOCUS_BROWSER', 'CHROME_ACCESSIBILITY', 'WEB_MANUAL'])
+      .optional(),
     startedAt: z.string().datetime().optional(),
     endedAt: z.string().datetime().optional(),
     dedupKey: z.string().max(160).optional(),
@@ -608,13 +660,23 @@ coreRouter.post('/activity', requireAuth, async (req, res) => {
     }
   }
 
+  const normalizedDomain = d.sourceType === 'WEBSITE' ? normalizeDomain(d.appOrDomain) || d.appOrDomain : d.appOrDomain;
+  const resolvedCategorySlug =
+    d.sourceType === 'WEBSITE'
+      ? normalizeWebsiteCategorySlug(d.categorySlug, normalizedDomain)
+      : d.categorySlug === 'social_media'
+      ? 'communication'
+      : d.categorySlug === 'productivity' || d.categorySlug === 'other'
+      ? 'utility'
+      : d.categorySlug || 'utility';
+
   const activityLog = await prisma.activityLog.create({
     data: {
       userId: req.user!.id,
       deviceId: d.deviceId ?? null,
       sourceType: d.sourceType,
-      appOrDomain: d.appOrDomain,
-      categorySlug: d.categorySlug,
+      appOrDomain: normalizedDomain,
+      categorySlug: resolvedCategorySlug,
       durationSec: d.durationSec,
       launchCount: d.launchCount,
       sourceOrigin: d.sourceOrigin,
@@ -627,7 +689,7 @@ coreRouter.post('/activity', requireAuth, async (req, res) => {
 
   // Update Application or WebsiteVisit rollups
   if (d.sourceType === 'APPLICATION') {
-    const cat = await prisma.applicationCategory.findUnique({ where: { slug: d.categorySlug } });
+    const cat = await prisma.applicationCategory.findUnique({ where: { slug: resolvedCategorySlug } });
     if (cat) {
       await prisma.application.upsert({
         where: { userId_name: { userId: req.user!.id, name: d.appOrDomain } },
@@ -640,8 +702,8 @@ coreRouter.post('/activity', requireAuth, async (req, res) => {
           userId: req.user!.id,
           name: d.appOrDomain,
           categoryId: cat.id,
-          categorySlug: d.categorySlug,
-          isDistracting: d.categorySlug === 'entertainment',
+          categorySlug: resolvedCategorySlug,
+          isDistracting: resolvedCategorySlug === 'entertainment',
           totalMinutes: Math.round(d.durationSec / 60),
           launchCount: d.launchCount,
           lastUsedAt: endDt,
@@ -649,18 +711,31 @@ coreRouter.post('/activity', requireAuth, async (req, res) => {
       });
     }
   } else if (d.sourceType === 'WEBSITE') {
-    const wcat = await prisma.websiteCategory.findUnique({ where: { slug: d.categorySlug } });
+    const wcat =
+      (await prisma.websiteCategory.findUnique({ where: { slug: resolvedCategorySlug } })) ??
+      (await prisma.websiteCategory.findUnique({ where: { slug: 'other' } }));
     if (wcat) {
+      const src =
+        d.trackingSource ??
+        (d.sourceOrigin === 'EXTENSION'
+          ? 'CHROME_EXTENSION'
+          : d.sourceOrigin === 'ANDROID_APP'
+          ? 'ANDROID_FOCUS_BROWSER'
+          : 'WEB_MANUAL');
       await prisma.websiteVisit.create({
         data: {
           userId: req.user!.id,
           deviceId: d.deviceId ?? null,
-          domain: d.appOrDomain,
+          domain: normalizedDomain,
+          siteName: inferSiteName(normalizedDomain),
           categoryId: wcat.id,
-          categorySlug: d.categorySlug,
+          categorySlug: resolvedCategorySlug,
           durationSec: d.durationSec,
           visitCount: d.launchCount,
-          isDistracting: d.categorySlug === 'entertainment',
+          isDistracting: isDistractingWebsiteCategory(resolvedCategorySlug),
+          trackingSource: src,
+          confidence: src === 'CHROME_ACCESSIBILITY' ? 'ESTIMATED' : 'MEASURED',
+          visitedAt: endDt,
           dateKey,
           dedupKey: d.dedupKey ? `web_${d.dedupKey}` : null,
         },
@@ -776,37 +851,474 @@ coreRouter.delete('/applications/:id', requireAuth, async (req, res) => {
 });
 
 coreRouter.get('/websites', requireAuth, async (req, res) => {
-  const visits = await prisma.websiteVisit.findMany({
-    where: { userId: req.user!.id },
-    orderBy: { visitedAt: 'desc' },
-    take: 200,
-  });
+  const userId = req.user!.id;
+  const settings = await prisma.userSettings.findUnique({ where: { userId } });
+  const tz = settings?.timezone || 'Asia/Dhaka';
+  const todayKey = getLocalTimeParts(tz).dateKey;
 
-  // Aggregate by domain
+  const rangeParam =
+    req.query.range === 'weekly' || req.query.range === 'monthly' || req.query.range === 'custom'
+      ? req.query.range
+      : 'daily';
+
+  const shiftDateKey = (baseKey: string, deltaDays: number) => {
+    const dt = new Date(`${baseKey}T12:00:00Z`);
+    dt.setUTCDate(dt.getUTCDate() + deltaDays);
+    return dt.toISOString().slice(0, 10);
+  };
+
+  let startDate = todayKey;
+  let endDate = todayKey;
+  if (rangeParam === 'weekly') {
+    startDate = shiftDateKey(todayKey, -6);
+  } else if (rangeParam === 'monthly') {
+    startDate = shiftDateKey(todayKey, -29);
+  } else if (rangeParam === 'custom') {
+    const qs = typeof req.query.start === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.start) ? req.query.start : todayKey;
+    const qe = typeof req.query.end === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.end) ? req.query.end : todayKey;
+    startDate = qs <= qe ? qs : qe;
+    endDate = qs <= qe ? qe : qs;
+  }
+
+  const [visits, todayVisits, limits, activityLogs] = await Promise.all([
+    prisma.websiteVisit.findMany({
+      where: { userId, dateKey: { gte: startDate, lte: endDate } },
+      orderBy: { visitedAt: 'desc' },
+      take: 1000,
+    }),
+    prisma.websiteVisit.findMany({
+      where: { userId, dateKey: todayKey },
+    }),
+    prisma.websiteLimit.findMany({
+      where: { userId },
+      orderBy: { domain: 'asc' },
+    }),
+    prisma.activityLog.findMany({
+      where: { userId, dateKey: { gte: startDate, lte: endDate } },
+    }),
+  ]);
+
+  const limitByDomain = new Map(limits.map((l) => [l.domain.toLowerCase(), l]));
+  const usedTodaySecByDomain = new Map<string, number>();
+  for (const tv of todayVisits) {
+    const dom = normalizeDomain(tv.domain) || tv.domain.toLowerCase();
+    usedTodaySecByDomain.set(dom, (usedTodaySecByDomain.get(dom) ?? 0) + tv.durationSec);
+  }
+
+  let totalWebsiteSec = 0;
+  let productiveWebsiteSec = 0;
+  let distractingWebsiteSec = 0;
+
   const domainMap = new Map<
     string,
-    { domain: string; categorySlug: string; totalSec: number; visits: number; isDistracting: boolean }
+    {
+      domain: string;
+      siteName: string;
+      categorySlug: 'productive' | 'social_media' | 'entertainment' | 'productivity' | 'other';
+      totalSec: number;
+      visits: number;
+      isDistracting: boolean;
+      trackingSource: string;
+      confidence: string;
+    }
   >();
+
+  const dailyMap = new Map<string, { productiveMin: number; distractingMin: number; otherMin: number }>();
+  const catSecMap = new Map<string, number>();
+  const sourceMap = new Map<string, { trackingSource: string; confidence: string; totalSec: number; domains: Set<string> }>();
+
   for (const v of visits) {
-    const prev = domainMap.get(v.domain);
+    const dom = normalizeDomain(v.domain) || v.domain.toLowerCase();
+    const normCat = normalizeWebsiteCategorySlug(v.categorySlug, dom);
+    const distracting = isDistractingWebsiteCategory(normCat) || v.isDistracting;
+
+    totalWebsiteSec += v.durationSec;
+    if (normCat === 'productive' || normCat === 'productivity') {
+      productiveWebsiteSec += v.durationSec;
+    } else if (distracting) {
+      distractingWebsiteSec += v.durationSec;
+    }
+
+    const prev = domainMap.get(dom);
     if (prev) {
       prev.totalSec += v.durationSec;
       prev.visits += v.visitCount;
+      prev.categorySlug = normCat;
+      prev.isDistracting = distracting;
     } else {
-      domainMap.set(v.domain, {
-        domain: v.domain,
-        categorySlug: v.categorySlug,
+      domainMap.set(dom, {
+        domain: dom,
+        siteName: v.siteName || inferSiteName(dom),
+        categorySlug: normCat,
         totalSec: v.durationSec,
         visits: v.visitCount,
-        isDistracting: v.isDistracting,
+        isDistracting: distracting,
+        trackingSource: v.trackingSource || 'CHROME_EXTENSION',
+        confidence: v.confidence || 'MEASURED',
       });
     }
+
+    const dEntry = dailyMap.get(v.dateKey) ?? { productiveMin: 0, distractingMin: 0, otherMin: 0 };
+    const mins = Math.round(v.durationSec / 60);
+    if (normCat === 'productive' || normCat === 'productivity') dEntry.productiveMin += mins;
+    else if (distracting) dEntry.distractingMin += mins;
+    else dEntry.otherMin += mins;
+    dailyMap.set(v.dateKey, dEntry);
+
+    catSecMap.set(normCat, (catSecMap.get(normCat) ?? 0) + v.durationSec);
+
+    const srcKey = `${v.trackingSource || 'CHROME_EXTENSION'}::${v.confidence || 'MEASURED'}`;
+    const srcEntry = sourceMap.get(srcKey) ?? {
+      trackingSource: v.trackingSource || 'CHROME_EXTENSION',
+      confidence: v.confidence || 'MEASURED',
+      totalSec: 0,
+      domains: new Set<string>(),
+    };
+    srcEntry.totalSec += v.durationSec;
+    srcEntry.domains.add(dom);
+    sourceMap.set(srcKey, srcEntry);
+  }
+
+  const totalScreenSec = activityLogs.reduce((sum, l) => sum + l.durationSec, 0);
+  const aggregatedWebsites = Array.from(domainMap.values())
+    .sort((a, b) => b.totalSec - a.totalSec)
+    .map((item) => {
+      const lim = limitByDomain.get(item.domain);
+      const usedTodayMin = Math.round((usedTodaySecByDomain.get(item.domain) ?? 0) / 60);
+      let limitStatus: 'WITHIN_LIMIT' | 'NEAR_LIMIT' | 'EXCEEDED' | 'NO_LIMIT' = 'NO_LIMIT';
+      if (lim && lim.enabled) {
+        if (usedTodayMin >= lim.dailyLimitMin) limitStatus = 'EXCEEDED';
+        else if (usedTodayMin >= lim.dailyLimitMin * 0.75) limitStatus = 'NEAR_LIMIT';
+        else limitStatus = 'WITHIN_LIMIT';
+      }
+      return {
+        ...item,
+        usagePercent: totalWebsiteSec > 0 ? Math.round((item.totalSec / totalWebsiteSec) * 1000) / 10 : 0,
+        dailyLimitMin: lim && lim.enabled ? lim.dailyLimitMin : null,
+        limitStatus,
+      };
+    });
+
+  const mostVisited = [...aggregatedWebsites].sort((a, b) => b.visits - a.visits)[0] ?? null;
+  const mostTimeConsuming = aggregatedWebsites[0] ?? null;
+
+  const totalWebMin = Math.round(totalWebsiteSec / 60);
+  const prodWebMin = Math.round(productiveWebsiteSec / 60);
+  const distWebMin = Math.round(distractingWebsiteSec / 60);
+  const prodRatio = totalWebsiteSec > 0 ? Math.round((productiveWebsiteSec / totalWebsiteSec) * 1000) / 10 : 0;
+
+  const limitsWithUsage = limits.map((l) => ({
+    id: l.id,
+    domain: l.domain,
+    dailyLimitMin: l.dailyLimitMin,
+    timedAccessMin: l.timedAccessMin,
+    strictBlock: l.strictBlock,
+    enabled: l.enabled,
+    usedTodayMin: Math.round((usedTodaySecByDomain.get(l.domain.toLowerCase()) ?? 0) / 60),
+  }));
+
+  const dashboard = {
+    range: rangeParam,
+    startDate,
+    endDate,
+    kpis: {
+      totalScreenTimeMin: Math.max(totalWebMin, Math.round(totalScreenSec / 60)),
+      totalWebsiteTimeMin: totalWebMin,
+      productiveWebsiteTimeMin: prodWebMin,
+      distractingWebsiteTimeMin: distWebMin,
+      mostVisitedWebsite: mostVisited
+        ? { domain: mostVisited.domain, minutes: Math.round(mostVisited.totalSec / 60), visits: mostVisited.visits }
+        : null,
+      mostTimeConsumingWebsite: mostTimeConsuming
+        ? { domain: mostTimeConsuming.domain, minutes: Math.round(mostTimeConsuming.totalSec / 60) }
+        : null,
+      websiteProductivityRatio: prodRatio,
+    },
+    websites: aggregatedWebsites,
+    limits: limitsWithUsage,
+    charts: {
+      dailyTrend: Array.from(dailyMap.entries())
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([dateKey, vals]) => ({ dateKey, ...vals })),
+      topWebsites: aggregatedWebsites.slice(0, 10).map((w) => ({
+        domain: w.domain,
+        minutes: Math.max(1, Math.round(w.totalSec / 60)),
+        categorySlug: w.categorySlug,
+      })),
+      categorySplit: Array.from(catSecMap.entries()).map(([category, sec]) => ({
+        category,
+        minutes: Math.round(sec / 60),
+      })),
+    },
+    sourceBreakdown: Array.from(sourceMap.values()).map((s) => ({
+      trackingSource: s.trackingSource,
+      confidence: s.confidence,
+      totalMin: Math.round(s.totalSec / 60),
+      domainsCount: s.domains.size,
+    })),
+  };
+
+  res.json({
+    websites: aggregatedWebsites,
+    limits: limitsWithUsage,
+    recentVisits: visits.slice(0, 40),
+    dashboard,
+  });
+});
+
+coreRouter.patch('/websites/category', requireAuth, async (req, res) => {
+  const schema = z.object({
+    domain: z.string().min(1).max(160),
+    categorySlug: z.enum(['productive', 'social_media', 'entertainment', 'productivity', 'other']),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+
+  const dom = normalizeDomain(parsed.data.domain) || parsed.data.domain.toLowerCase();
+  const cat = await prisma.websiteCategory.findUnique({ where: { slug: parsed.data.categorySlug } });
+  if (!cat) return res.status(400).json({ error: 'Unknown website category' });
+
+  const distracting = isDistractingWebsiteCategory(parsed.data.categorySlug);
+  const updated = await prisma.websiteVisit.updateMany({
+    where: {
+      userId: req.user!.id,
+      domain: { in: [dom, parsed.data.domain.trim(), `www.${dom}`] },
+    },
+    data: {
+      categoryId: cat.id,
+      categorySlug: parsed.data.categorySlug,
+      isDistracting: distracting,
+    },
+  });
+
+  await prisma.aOStarPlanningResult.updateMany({
+    where: { userId: req.user!.id, outdated: false },
+    data: { outdated: true },
+  });
+
+  res.json({
+    domain: dom,
+    categorySlug: parsed.data.categorySlug,
+    isDistracting: distracting,
+    updatedRecords: updated.count,
+  });
+});
+
+coreRouter.post('/websites/sync', requireAuth, async (req, res) => {
+  const settings = await prisma.userSettings.findUnique({ where: { userId: req.user!.id } });
+  if (settings?.monitoringPaused) {
+    return res.status(409).json({ error: 'Monitoring is paused in user privacy settings.' });
+  }
+
+  const entrySchema = z.object({
+    domain: z.string().min(1).max(160),
+    durationSec: z.number().int().min(1).max(43200),
+    visitCount: z.number().int().min(1).max(500).default(1),
+    trackingSource: z
+      .enum(['CHROME_EXTENSION', 'ANDROID_FOCUS_BROWSER', 'CHROME_ACCESSIBILITY', 'WEB_MANUAL'])
+      .default('CHROME_EXTENSION'),
+    confidence: z.enum(['MEASURED', 'ESTIMATED']).optional(),
+    deviceId: z.string().optional(),
+    visitedAt: z.string().datetime().optional(),
+    dedupKey: z.string().max(180).optional(),
+  });
+  const schema = z.object({
+    visits: z.array(entrySchema).min(1).max(100),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+
+  const tz = settings?.timezone || 'Asia/Dhaka';
+  const todayKey = getLocalTimeParts(tz).dateKey;
+  const webCats = await prisma.websiteCategory.findMany();
+  const catBySlug = Object.fromEntries(webCats.map((c) => [c.slug, c.id]));
+
+  let inserted = 0;
+  let deduplicated = 0;
+  const affectedDomains = new Set<string>();
+
+  for (const v of parsed.data.visits) {
+    if (v.dedupKey) {
+      const exists = await prisma.websiteVisit.findUnique({ where: { dedupKey: v.dedupKey } });
+      if (exists) {
+        deduplicated += 1;
+        continue;
+      }
+    }
+
+    const dom = normalizeDomain(v.domain);
+    if (!dom) continue;
+
+    // Respect user's past manual category if already categorized for this user
+    const existingSample = await prisma.websiteVisit.findFirst({
+      where: { userId: req.user!.id, domain: dom },
+      orderBy: { visitedAt: 'desc' },
+    });
+    const catSlug = existingSample
+      ? normalizeWebsiteCategorySlug(existingSample.categorySlug, dom)
+      : categorizeDomain(dom);
+    const catId = catBySlug[catSlug] ?? catBySlug.other;
+    if (!catId) continue;
+
+    const visitDt = v.visitedAt ? new Date(v.visitedAt) : new Date();
+    const dateKey = getLocalTimeParts(tz, visitDt).dateKey;
+
+    await prisma.websiteVisit.create({
+      data: {
+        userId: req.user!.id,
+        deviceId: v.deviceId ?? null,
+        domain: dom,
+        siteName: inferSiteName(dom),
+        categoryId: catId,
+        categorySlug: catSlug,
+        durationSec: v.durationSec,
+        visitCount: v.visitCount,
+        isDistracting: isDistractingWebsiteCategory(catSlug),
+        trackingSource: v.trackingSource,
+        confidence: v.confidence ?? (v.trackingSource === 'CHROME_ACCESSIBILITY' ? 'ESTIMATED' : 'MEASURED'),
+        visitedAt: visitDt,
+        dateKey,
+        dedupKey: v.dedupKey ?? null,
+      },
+    });
+    inserted += 1;
+    affectedDomains.add(dom);
+  }
+
+  // Check active limits today
+  const [todayVisits, activeLimits] = await Promise.all([
+    prisma.websiteVisit.findMany({ where: { userId: req.user!.id, dateKey: todayKey } }),
+    prisma.websiteLimit.findMany({ where: { userId: req.user!.id, enabled: true } }),
+  ]);
+
+  const todaySecByDom = new Map<string, number>();
+  for (const tv of todayVisits) {
+    todaySecByDom.set(tv.domain.toLowerCase(), (todaySecByDom.get(tv.domain.toLowerCase()) ?? 0) + tv.durationSec);
+  }
+
+  const exceededLimits = activeLimits
+    .map((l) => ({
+      domain: l.domain,
+      dailyLimitMin: l.dailyLimitMin,
+      usedTodayMin: Math.round((todaySecByDom.get(l.domain.toLowerCase()) ?? 0) / 60),
+      strictBlock: l.strictBlock,
+      timedAccessMin: l.timedAccessMin,
+    }))
+    .filter((l) => l.usedTodayMin >= l.dailyLimitMin);
+
+  if (inserted > 0) {
+    await prisma.aOStarPlanningResult.updateMany({
+      where: { userId: req.user!.id, outdated: false },
+      data: { outdated: true },
+    });
+    await recomputeDisciplineScoreForDate(req.user!.id, todayKey);
+    await emitUserSyncEvent({
+      userId: req.user!.id,
+      eventType: 'activity:updated',
+      entityType: 'WebsiteVisit',
+      payload: { inserted, domains: Array.from(affectedDomains), exceededLimits },
+    });
+  }
+
+  res.status(inserted > 0 ? 201 : 200).json({ inserted, deduplicated, exceededLimits });
+});
+
+// --- WEBSITE USAGE LIMITS ---
+coreRouter.get('/website-limits', requireAuth, async (req, res) => {
+  const settings = await prisma.userSettings.findUnique({ where: { userId: req.user!.id } });
+  const todayKey = getLocalTimeParts(settings?.timezone || 'Asia/Dhaka').dateKey;
+  const [limits, todayVisits] = await Promise.all([
+    prisma.websiteLimit.findMany({
+      where: { userId: req.user!.id },
+      orderBy: { domain: 'asc' },
+    }),
+    prisma.websiteVisit.findMany({
+      where: { userId: req.user!.id, dateKey: todayKey },
+    }),
+  ]);
+
+  const usedSecMap = new Map<string, number>();
+  for (const tv of todayVisits) {
+    usedSecMap.set(tv.domain.toLowerCase(), (usedSecMap.get(tv.domain.toLowerCase()) ?? 0) + tv.durationSec);
   }
 
   res.json({
-    websites: Array.from(domainMap.values()).sort((a, b) => b.totalSec - a.totalSec),
-    recentVisits: visits.slice(0, 40),
+    limits: limits.map((l) => ({
+      ...l,
+      usedTodayMin: Math.round((usedSecMap.get(l.domain.toLowerCase()) ?? 0) / 60),
+    })),
   });
+});
+
+coreRouter.post('/website-limits', requireAuth, async (req, res) => {
+  const schema = z.object({
+    domain: z.string().min(1).max(160),
+    dailyLimitMin: z.number().int().min(1).max(720),
+    timedAccessMin: z.number().int().min(1).max(120).default(10),
+    strictBlock: z.boolean().default(false),
+    enabled: z.boolean().default(true),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+
+  const dom = normalizeDomain(parsed.data.domain) || parsed.data.domain.trim().toLowerCase();
+  const limit = await prisma.websiteLimit.upsert({
+    where: { userId_domain: { userId: req.user!.id, domain: dom } },
+    update: {
+      dailyLimitMin: parsed.data.dailyLimitMin,
+      timedAccessMin: parsed.data.timedAccessMin,
+      strictBlock: parsed.data.strictBlock,
+      enabled: parsed.data.enabled,
+    },
+    create: {
+      userId: req.user!.id,
+      domain: dom,
+      dailyLimitMin: parsed.data.dailyLimitMin,
+      timedAccessMin: parsed.data.timedAccessMin,
+      strictBlock: parsed.data.strictBlock,
+      enabled: parsed.data.enabled,
+    },
+  });
+
+  await prisma.aOStarPlanningResult.updateMany({
+    where: { userId: req.user!.id, outdated: false },
+    data: { outdated: true },
+  });
+
+  res.status(201).json({ limit });
+});
+
+coreRouter.patch('/website-limits/:id', requireAuth, async (req, res) => {
+  const owned = await prisma.websiteLimit.findFirst({
+    where: { id: req.params.id, userId: req.user!.id },
+  });
+  if (!owned) return res.status(404).json({ error: 'Website limit not found' });
+
+  const schema = z.object({
+    dailyLimitMin: z.number().int().min(1).max(720).optional(),
+    timedAccessMin: z.number().int().min(1).max(120).optional(),
+    strictBlock: z.boolean().optional(),
+    enabled: z.boolean().optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+
+  const updated = await prisma.websiteLimit.update({
+    where: { id: owned.id },
+    data: parsed.data,
+  });
+
+  res.json({ limit: updated });
+});
+
+coreRouter.delete('/website-limits/:id', requireAuth, async (req, res) => {
+  const owned = await prisma.websiteLimit.findFirst({
+    where: { id: req.params.id, userId: req.user!.id },
+  });
+  if (!owned) return res.status(404).json({ error: 'Website limit not found' });
+
+  await prisma.websiteLimit.delete({ where: { id: owned.id } });
+  res.json({ deleted: true });
 });
 
 // --- ROUTINES & SLEEP ---

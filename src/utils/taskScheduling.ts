@@ -1,4 +1,4 @@
-export const MIN_TASK_DURATION_MIN = 5;
+export const MIN_TASK_DURATION_MIN = 1;
 export const MAX_TASK_DURATION_MIN = 480;
 export const DEFAULT_TASK_DURATION_MIN = 45;
 export const DEFAULT_FOCUS_DURATION_MIN = 25;

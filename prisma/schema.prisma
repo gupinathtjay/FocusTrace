@@ -26,6 +26,7 @@ model User {
   activityLogs         ActivityLog[]
   applications         Application[]
   websiteVisits        WebsiteVisit[]
+  websiteLimits        WebsiteLimit[]
   dailyRoutines        DailyRoutine[]
   sleepRecords         SleepRecord[]
   alarmRecords         AlarmRecord[]
@@ -199,19 +200,22 @@ model WebsiteCategory {
 }
 
 model WebsiteVisit {
-  id           String   @id @default(cuid())
-  userId       String
-  deviceId     String?
-  domain       String
-  title        String?
-  categoryId   String
-  categorySlug String   @default("utility")
-  durationSec  Int      @default(0)
-  visitCount   Int      @default(1)
-  isDistracting Boolean @default(false)
-  visitedAt    DateTime @default(now())
-  dateKey      String   // YYYY-MM-DD
-  dedupKey     String?  @unique
+  id             String   @id @default(cuid())
+  userId         String
+  deviceId       String?
+  domain         String
+  siteName       String?
+  title          String?
+  categoryId     String
+  categorySlug   String   @default("other")
+  durationSec    Int      @default(0)
+  visitCount     Int      @default(1)
+  isDistracting  Boolean  @default(false)
+  trackingSource String   @default("CHROME_EXTENSION") // CHROME_EXTENSION | ANDROID_FOCUS_BROWSER | CHROME_ACCESSIBILITY | WEB_MANUAL
+  confidence     String   @default("MEASURED") // MEASURED | ESTIMATED
+  visitedAt      DateTime @default(now())
+  dateKey        String   // YYYY-MM-DD
+  dedupKey       String?  @unique
 
   user     User            @relation(fields: [userId], references: [id], onDelete: Cascade)
   device   Device?         @relation(fields: [deviceId], references: [id], onDelete: SetNull)
@@ -219,6 +223,23 @@ model WebsiteVisit {
 
   @@index([userId, dateKey])
   @@index([userId, domain])
+}
+
+model WebsiteLimit {
+  id             String   @id @default(cuid())
+  userId         String
+  domain         String
+  dailyLimitMin  Int      @default(30)
+  timedAccessMin Int      @default(10)
+  strictBlock    Boolean  @default(false)
+  enabled        Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, domain])
+  @@index([userId, enabled])
 }
 
 model ActivityLog {
@@ -302,12 +323,14 @@ model Task {
   description         String?
   category            String    @default("study") // daily | study | programming | assignment | work
   taskNature          String    @default("MANDATORY") // MANDATORY | OPTIONAL | HABIT | CAREER_GOAL
-  priority            String    @default("HIGH") // HIGH | MEDIUM | LOW
+  priority            String    @default("HIGH") // CRITICAL | HIGH | MEDIUM | LOW
   status              String    @default("PENDING") // PENDING | IN_PROGRESS | COMPLETED
   estimatedMinutes    Int       @default(45)
   completedMinutes    Int       @default(0)
   deadline            DateTime?
   scheduledDate       String    // YYYY-MM-DD
+  preferredStartTime  String?   // HH:mm
+  preferredEndTime    String?   // HH:mm
   prerequisiteTaskId  String?
   completedAt         DateTime?
   sourceDevice        String?
@@ -494,6 +517,8 @@ model AStarPlanningResult {
   fCost                   Float
   nodesExpanded           Int
   explanation             String
+  resultJson              String?
+  outdated                Boolean  @default(false)
   createdAt               DateTime @default(now())
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -538,6 +563,8 @@ model AOStarPlanningResult {
   totalCost         Float
   netUtility        Float
   explanation       String
+  resultJson        String?
+  outdated          Boolean  @default(false)
   createdAt         DateTime @default(now())
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)

@@ -1,12 +1,16 @@
 import { getApp, getApps, initializeApp } from 'firebase/app';
 import {
+  applyActionCode,
   browserLocalPersistence,
   browserSessionPersistence,
+  confirmPasswordReset,
   createUserWithEmailAndPassword,
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
   inMemoryPersistence,
+  reload,
+  sendEmailVerification,
   sendPasswordResetEmail,
   setPersistence,
   signInWithEmailAndPassword,
@@ -14,8 +18,10 @@ import {
   signInWithRedirect,
   signOut,
   updateProfile,
+  verifyPasswordResetCode,
   type User,
 } from 'firebase/auth';
+import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   buildRedirectCancelledFeedback,
@@ -30,6 +36,75 @@ const REDIRECT_PENDING_KEY = 'focustrace_google_redirect_pending';
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const firebaseAuth = getAuth(app);
+export const firestoreDb = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: firebaseAuth.currentUser?.uid,
+      email: firebaseAuth.currentUser?.email,
+      emailVerified: firebaseAuth.currentUser?.emailVerified,
+      isAnonymous: firebaseAuth.currentUser?.isAnonymous,
+      tenantId: firebaseAuth.currentUser?.tenantId,
+      providerInfo:
+        firebaseAuth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+export async function testFirestoreConnection(): Promise<boolean> {
+  try {
+    await getDocFromServer(doc(firestoreDb, 'test', 'connection'));
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration (Firestore client offline).');
+      return false;
+    }
+    // Permission denied or not-found when unauthenticated confirms server reachability
+    return true;
+  }
+}
+
+void testFirestoreConnection();
 
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -135,7 +210,13 @@ export type GoogleSignInResult =
   | { status: 'error'; feedback: AuthUiFeedback };
 
 export type EmailAuthResult =
-  | { status: 'signed_in'; user: User; idToken: string; displayName?: string }
+  | {
+      status: 'signed_in' | 'verification_required';
+      user: User;
+      idToken: string;
+      displayName?: string;
+      verificationSent?: boolean;
+    }
   | { status: 'error'; feedback: AuthUiFeedback };
 
 export type PasswordResetResult =
@@ -296,13 +377,35 @@ export async function signUpWithEmailPassword(
     if (cleanName) {
       await updateProfile(credential.user, { displayName: cleanName }).catch(() => {});
     }
+
+    let verificationSent = false;
+    try {
+      const continueUrl = typeof window !== 'undefined' ? window.location.origin : undefined;
+      await sendEmailVerification(
+        credential.user,
+        continueUrl ? { url: continueUrl, handleCodeInApp: false } : undefined
+      );
+      verificationSent = true;
+    } catch (verifyErr) {
+      logFirebaseAuthDiagnostics(
+        'email_verification_send_error',
+        { rawMessage: verifyErr instanceof Error ? verifyErr.message : String(verifyErr) },
+        'warn'
+      );
+    }
+
     const idToken = await credential.user.getIdToken(true);
-    logFirebaseAuthDiagnostics('email_signup_success', { uid: credential.user.uid });
+    logFirebaseAuthDiagnostics('email_signup_success', {
+      uid: credential.user.uid,
+      emailVerified: credential.user.emailVerified,
+      verificationSent,
+    });
     return {
-      status: 'signed_in',
+      status: credential.user.emailVerified ? 'signed_in' : 'verification_required',
       user: credential.user,
       idToken,
       displayName: cleanName || credential.user.displayName || undefined,
+      verificationSent,
     };
   } catch (err) {
     const feedback = classifyEmailAuthError(err, 'signup');
@@ -323,10 +426,13 @@ export async function signInWithEmailPassword(
   logFirebaseAuthDiagnostics('email_signin_attempt');
   try {
     const credential = await signInWithEmailAndPassword(firebaseAuth, email.trim(), password);
-    const idToken = await credential.user.getIdToken();
-    logFirebaseAuthDiagnostics('email_signin_success', { uid: credential.user.uid });
+    const idToken = await credential.user.getIdToken(true);
+    logFirebaseAuthDiagnostics('email_signin_success', {
+      uid: credential.user.uid,
+      emailVerified: credential.user.emailVerified,
+    });
     return {
-      status: 'signed_in',
+      status: credential.user.emailVerified ? 'signed_in' : 'verification_required',
       user: credential.user,
       idToken,
       displayName: credential.user.displayName || undefined,
@@ -339,6 +445,92 @@ export async function signInWithEmailPassword(
       'warn'
     );
     return { status: 'error', feedback };
+  }
+}
+
+export async function sendFirebaseVerificationEmail(user: User): Promise<PasswordResetResult> {
+  await persistenceReadyPromise;
+  try {
+    const continueUrl = typeof window !== 'undefined' ? window.location.origin : undefined;
+    await sendEmailVerification(
+      user,
+      continueUrl ? { url: continueUrl, handleCodeInApp: false } : undefined
+    );
+    return {
+      status: 'sent',
+      feedback: {
+        tone: 'info',
+        title: 'Verification email sent',
+        message: `We sent a verification link to ${user.email || 'your email address'}. Open the link in your inbox, then click Check verification status.`,
+        suggestion: 'Check your spam or promotions folder if it does not arrive within a minute.',
+      },
+    };
+  } catch (err) {
+    return { status: 'error', feedback: classifyEmailAuthError(err, 'signup') };
+  }
+}
+
+export async function reloadFirebaseVerificationStatus(user: User): Promise<{
+  emailVerified: boolean;
+  idToken?: string;
+}> {
+  await reload(user);
+  if (user.emailVerified) {
+    const idToken = await user.getIdToken(true);
+    return { emailVerified: true, idToken };
+  }
+  return { emailVerified: false };
+}
+
+export async function applyEmailActionOobCode(oobCode: string): Promise<{ ok: boolean; feedback: AuthUiFeedback }> {
+  await persistenceReadyPromise;
+  try {
+    await applyActionCode(firebaseAuth, oobCode);
+    if (firebaseAuth.currentUser) {
+      await reload(firebaseAuth.currentUser);
+    }
+    return {
+      ok: true,
+      feedback: {
+        tone: 'info',
+        title: 'Email verified',
+        message: 'Your FocusTrace email address has been verified successfully. You can now sign in and access your workspace.',
+      },
+    };
+  } catch (err) {
+    return { ok: false, feedback: classifyEmailAuthError(err, 'signup') };
+  }
+}
+
+export async function verifyResetPasswordCode(
+  oobCode: string
+): Promise<{ valid: boolean; email?: string; feedback?: AuthUiFeedback }> {
+  await persistenceReadyPromise;
+  try {
+    const email = await verifyPasswordResetCode(firebaseAuth, oobCode);
+    return { valid: true, email };
+  } catch (err) {
+    return { valid: false, feedback: classifyEmailAuthError(err, 'reset') };
+  }
+}
+
+export async function completeResetPasswordWithCode(
+  oobCode: string,
+  newPassword: string
+): Promise<{ ok: boolean; feedback: AuthUiFeedback }> {
+  await persistenceReadyPromise;
+  try {
+    await confirmPasswordReset(firebaseAuth, oobCode, newPassword);
+    return {
+      ok: true,
+      feedback: {
+        tone: 'info',
+        title: 'Password updated',
+        message: 'Your password has been reset successfully. Sign in with your new password.',
+      },
+    };
+  } catch (err) {
+    return { ok: false, feedback: classifyEmailAuthError(err, 'reset') };
   }
 }
 

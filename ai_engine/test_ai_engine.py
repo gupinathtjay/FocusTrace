@@ -219,7 +219,100 @@ class TestFocusTraceAIEngine(unittest.TestCase):
         self.assertEqual(slot_durations["custom2"], 95)
         self.assertEqual(slot_durations["wrapup"], 5)
 
+    def test_astar_10_tasks_critical_preferred_window_and_long_duration(self):
+        tasks = [
+            {
+                "id": "crit1",
+                "title": "Submit Critical Thesis Chapter",
+                "priority": "CRITICAL",
+                "taskNature": "MANDATORY",
+                "estimatedMinutes": 300,
+                "remainingMinutes": 300,
+                "deadlineMin": 1260,
+                "preferredStartTimeMin": 540,
+                "preferredEndTimeMin": 900,
+            },
+        ]
+        for i in range(1, 10):
+            tasks.append({
+                "id": f"task-{i}",
+                "title": f"Support Module {i}",
+                "priority": "HIGH" if i <= 3 else ("MEDIUM" if i <= 6 else "LOW"),
+                "taskNature": "MANDATORY" if i <= 4 else "OPTIONAL",
+                "estimatedMinutes": 30,
+                "remainingMinutes": 30,
+            })
+
+        res = run_astar({
+            "currentTimeMin": 540,
+            "sleepStartMin": 1380,
+            "fixedCommitments": [],
+            "tasks": tasks,
+        })
+        self.assertEqual(res["totalTasksProcessed"], 10)
+        self.assertGreaterEqual(res["executionTimeMs"], 0.0)
+        slot_durations = {s["taskId"]: s["durationMin"] for s in res["scheduledSlots"]}
+        self.assertEqual(slot_durations["crit1"], 300)
+        self.assertEqual(res["recommendedTaskId"], "crit1")
+        self.assertEqual(res["priorityRankings"][0]["taskId"], "crit1")
+        self.assertEqual(res["priorityRankings"][0]["preferredWindow"], "09:00–15:00")
+        self.assertTrue(len(res["priorityRankings"][0]["schedulingExplanation"]) > 10)
+
+    def test_astar_past_sleep_cutoff_honesty(self):
+        res = run_astar({
+            "currentTimeMin": 1410,  # 23:30
+            "sleepStartMin": 1380,   # 23:00
+            "allowEmergencyExtension": False,
+            "fixedCommitments": [],
+            "tasks": [
+                {"id": "t1", "title": "Late Review", "priority": "CRITICAL", "taskNature": "MANDATORY", "estimatedMinutes": 45},
+            ],
+        })
+        self.assertEqual(res["availableMinutes"], 0)
+        self.assertFalse(res["feasible"])
+        self.assertEqual(res["recommendedSequence"], [])
+        self.assertEqual(len(res["deferredTasks"]), 1)
+        self.assertIn("sleep cutoff", res["explanation"].lower())
+
+    def test_aostar_all_13_outputs_10_strategies_and_problem_detection(self):
+        res = run_aostar({
+            "strictnessLevel": 3,
+            "pendingTaskCount": 6,
+            "mandatoryPending": 4,
+            "criticalPending": 2,
+            "overdueCount": 1,
+            "closestDeadlineMin": 75,
+            "distractionFrequency": 4,
+            "remainingWorkMin": 310,
+            "availableTimeMin": 180,
+            "historicalAcceptanceRate": 0.52,
+            "isLateNight": False,
+            "astarSummary": {"feasible": False, "recommendedTaskTitle": "Critical Project", "deferredCount": 2},
+            "websiteSummary": {
+                "distractingMin": 95,
+                "socialMediaMin": 50,
+                "entertainmentMin": 45,
+                "productiveMin": 60,
+                "topDistractingDomain": "youtube.com",
+                "exceededLimits": [{"domain": "youtube.com", "usedMin": 45, "limitMin": 30}],
+            },
+            "dailyGoalTargetMin": 240,
+            "dailyProductiveMin": 80,
+        })
+        self.assertTrue(res["solved"])
+        self.assertGreaterEqual(len(res["detectedProblems"]), 3)
+        self.assertTrue(bool(res["problemSeveritySummary"]))
+        self.assertEqual(len(res["strategyBreakdown"]), 10)
+        self.assertGreaterEqual(len(res["stepByStepActionPlan"]), 1)
+        self.assertGreaterEqual(len(res["timeSavingRecommendations"]), 1)
+        self.assertGreaterEqual(len(res["executionPriorityOrder"]), 1)
+        self.assertGreaterEqual(len(res["solutionGraph"]["nodes"]), 6)
+        self.assertGreaterEqual(len(res["solutionGraph"]["edges"]), 5)
+        self.assertGreaterEqual(len(res["alternatives"]), 3)
+        self.assertGreaterEqual(res["executionTimeMs"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()
+
 

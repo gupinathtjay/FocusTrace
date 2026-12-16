@@ -29,6 +29,7 @@ aiAndAdminRouter.post('/astar/optimize', requireAuth, async (req, res) => {
     dateKey: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     currentTimeMin: z.number().int().min(0).max(1439).optional(),
     sleepStartMin: z.number().int().min(0).max(1439).optional(),
+    allowEmergencyExtension: z.boolean().optional(),
     fixedCommitments: z
       .array(
         z.object({
@@ -46,6 +47,7 @@ aiAndAdminRouter.post('/astar/optimize', requireAuth, async (req, res) => {
     dateKey: parsed.data.dateKey,
     currentTimeMin: parsed.data.currentTimeMin,
     sleepStartMin: parsed.data.sleepStartMin,
+    allowEmergencyExtension: parsed.data.allowEmergencyExtension,
     fixedCommitments: parsed.data.fixedCommitments,
     emitSync: true,
     includeHistoricalFeedbackRecord: true,
@@ -72,6 +74,20 @@ aiAndAdminRouter.get('/astar/latest', requireAuth, async (req, res) => {
     return res.json({ latest: live });
   }
 
+  if (latest.resultJson) {
+    try {
+      const parsedFull = JSON.parse(latest.resultJson) as Record<string, unknown>;
+      return res.json({
+        latest: {
+          ...parsedFull,
+          outdated: latest.outdated,
+        },
+      });
+    } catch {
+      // Fallback to relational fields below if malformed
+    }
+  }
+
   const latestOpt = await prisma.optimizedSchedule.findFirst({
     where: { userId: req.user!.id, dateKey: latest.dateKey },
     orderBy: { createdAt: 'desc' },
@@ -90,14 +106,17 @@ aiAndAdminRouter.get('/astar/latest', requireAuth, async (req, res) => {
   res.json({
     latest: {
       ...latest,
-      algorithm: 'A_STAR',
+      algorithm: 'A*',
       recommendedSequence,
       scheduledSlots: recommendedSequence,
+      priorityRankings: recommendedSequence,
       deferredTasks,
       totalWorkloadMin,
+      totalTasksProcessed: recommendedSequence.length + deferredTasks.length,
       deadlineWarnings,
       conflicts,
       alternativeSchedule,
+      outdated: latest.outdated,
     },
   });
 });
@@ -111,9 +130,11 @@ aiAndAdminRouter.post('/aostar/plan', requireAuth, async (req, res) => {
   const parsed = schema.safeParse(req.body ?? {});
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
 
-  const [settings, intSettings] = await Promise.all([
-    prisma.userSettings.findUnique({ where: { userId: req.user!.id } }),
-    prisma.userInterventionSettings.findUnique({ where: { userId: req.user!.id } }),
+  const userId = req.user!.id;
+  const [settings, intSettings, profile] = await Promise.all([
+    prisma.userSettings.findUnique({ where: { userId } }),
+    prisma.userInterventionSettings.findUnique({ where: { userId } }),
+    prisma.userProfile.findUnique({ where: { userId } }),
   ]);
 
   const tz = settings?.timezone || 'Asia/Dhaka';
@@ -124,16 +145,91 @@ aiAndAdminRouter.post('/aostar/plan', requireAuth, async (req, res) => {
     settings?.sleepWindowStart || '23:30'
   );
 
-  const tasks = await prisma.task.findMany({
-    where: { userId: req.user!.id, scheduledDate: local.dateKey },
-  });
+  const [tasks, latestAstar, websiteVisits, websiteLimits, todayActivities] = await Promise.all([
+    prisma.task.findMany({
+      where: {
+        userId,
+        OR: [
+          { scheduledDate: local.dateKey },
+          { scheduledDate: { lt: local.dateKey }, status: { not: 'COMPLETED' } },
+        ],
+      },
+    }),
+    prisma.aStarPlanningResult.findFirst({
+      where: { userId, dateKey: local.dateKey },
+      orderBy: { createdAt: 'desc' },
+    }),
+    prisma.websiteVisit.findMany({
+      where: { userId, dateKey: local.dateKey },
+    }),
+    prisma.websiteLimit.findMany({
+      where: { userId, enabled: true },
+    }),
+    prisma.activityLog.findMany({
+      where: { userId, dateKey: local.dateKey },
+    }),
+  ]);
+
   const metrics = computeTaskMetrics(tasks, avail);
+  const criticalPending = tasks.filter((t) => t.status !== 'COMPLETED' && t.priority === 'CRITICAL').length;
+
+  let distractingMin = 0;
+  let socialMediaMin = 0;
+  let entertainmentMin = 0;
+  let productiveMin = 0;
+  let topDistractingDomain: string | null = null;
+  let topDistractingSec = 0;
+  const domainMinutesMap = new Map<string, number>();
+
+  for (const w of websiteVisits) {
+    const mins = Math.round(w.durationSec / 60);
+    domainMinutesMap.set(w.domain, (domainMinutesMap.get(w.domain) ?? 0) + mins);
+    if (w.categorySlug === 'social_media') {
+      socialMediaMin += mins;
+      distractingMin += mins;
+    } else if (w.categorySlug === 'entertainment') {
+      entertainmentMin += mins;
+      distractingMin += mins;
+    } else if (w.categorySlug === 'productive' || w.categorySlug === 'productivity') {
+      productiveMin += mins;
+    }
+    if (w.isDistracting && w.durationSec > topDistractingSec) {
+      topDistractingSec = w.durationSec;
+      topDistractingDomain = w.domain;
+    }
+  }
+
+  const exceededLimits: Array<{ domain: string; usedMin: number; limitMin: number }> = [];
+  for (const lim of websiteLimits) {
+    const usedMin = domainMinutesMap.get(lim.domain.toLowerCase()) ?? domainMinutesMap.get(lim.domain) ?? 0;
+    if (usedMin >= lim.dailyLimitMin) {
+      exceededLimits.push({ domain: lim.domain, usedMin, limitMin: lim.dailyLimitMin });
+    }
+  }
+
+  const activityProductiveMin = Math.round(
+    todayActivities
+      .filter((a) => a.categorySlug === 'productive' || a.sourceType === 'FOCUS_SESSION')
+      .reduce((s, a) => s + a.durationSec, 0) / 60
+  );
+
+  let astarSummary: { feasible: boolean; recommendedTaskTitle: string | null; deferredCount: number } | null = null;
+  if (latestAstar) {
+    const alt = latestAstar.alternativeScheduleJson
+      ? (JSON.parse(latestAstar.alternativeScheduleJson) as { rescheduledTomorrow?: unknown[] })
+      : null;
+    astarSummary = {
+      feasible: latestAstar.feasible,
+      recommendedTaskTitle: latestAstar.recommendedTaskTitle,
+      deferredCount: Array.isArray(alt?.rescheduledTomorrow) ? alt.rescheduledTomorrow.length : 0,
+    };
+  }
 
   const pastInterventionsCount = await prisma.interventionEvent.count({
-    where: { userId: req.user!.id, triggeredAt: { gte: new Date(Date.now() - 86400000) } },
+    where: { userId, triggeredAt: { gte: new Date(Date.now() - 86400000) } },
   });
   const pastResults = await prisma.interventionResult.findMany({
-    where: { userId: req.user!.id },
+    where: { userId },
     orderBy: { recordedAt: 'desc' },
     take: 20,
   });
@@ -142,11 +238,12 @@ aiAndAdminRouter.post('/aostar/plan', requireAuth, async (req, res) => {
   ).length;
 
   const strictnessLevel = parsed.data.strictnessLevel ?? intSettings?.strictnessLevel ?? 2;
-  const feedbackBundle = await buildAlgorithmFeedback(req.user!.id, true);
+  const feedbackBundle = await buildAlgorithmFeedback(userId, true);
   const result = await runAOStarPlanner({
     strictnessLevel,
     pendingTaskCount: metrics.pendingTasks,
     mandatoryPending: metrics.mandatoryPending,
+    criticalPending,
     overdueCount: metrics.overdueTasks,
     closestDeadlineMin: metrics.closestDeadlineTask?.minutesUntil ?? null,
     distractionFrequency: pastInterventionsCount,
@@ -154,12 +251,23 @@ aiAndAdminRouter.post('/aostar/plan', requireAuth, async (req, res) => {
     availableTimeMin: avail,
     historicalAcceptanceRate: pastResults.length > 0 ? accepted / pastResults.length : 0.6,
     isLateNight: effectiveHour >= 0 && effectiveHour < 5,
+    astarSummary,
+    websiteSummary: {
+      distractingMin,
+      socialMediaMin,
+      entertainmentMin,
+      productiveMin,
+      topDistractingDomain,
+      exceededLimits,
+    },
+    dailyGoalTargetMin: (profile?.dailyStudyGoalM ?? 120) + (profile?.dailyWorkGoalM ?? 180),
+    dailyProductiveMin: activityProductiveMin,
     historicalFeedback: feedbackBundle.aostarFeedback,
   });
 
   await prisma.aOStarResult.create({
     data: {
-      userId: req.user!.id,
+      userId,
       dateKey: local.dateKey,
       selectedNodes: JSON.stringify(result.selectedActions),
       solutionGraph: JSON.stringify(result.solutionGraph),
@@ -171,12 +279,14 @@ aiAndAdminRouter.post('/aostar/plan', requireAuth, async (req, res) => {
 
   await prisma.aOStarPlanningResult.create({
     data: {
-      userId: req.user!.id,
+      userId,
       dateKey: local.dateKey,
       strictnessLevel,
       rootNode: result.rootNode,
       selectedActions: JSON.stringify(result.selectedActions),
       solutionGraphJson: JSON.stringify(result.solutionGraph),
+      resultJson: JSON.stringify(result),
+      outdated: false,
       totalCost: result.totalCost,
       netUtility: result.netUtility,
       explanation: result.explanation,
@@ -193,29 +303,64 @@ aiAndAdminRouter.get('/aostar/latest', requireAuth, async (req, res) => {
   });
   if (!latest) return res.json({ latest: null });
 
+  if (latest.resultJson) {
+    try {
+      const parsedFull = JSON.parse(latest.resultJson) as Record<string, unknown>;
+      return res.json({
+        latest: {
+          ...parsedFull,
+          outdated: latest.outdated,
+        },
+      });
+    } catch {
+      // Fall back cleanly if legacy record malformed
+    }
+  }
+
   const selectedActions: string[] = JSON.parse(latest.selectedActions);
   const solutionGraph = JSON.parse(latest.solutionGraphJson);
   const actionDetails = Array.isArray(solutionGraph?.nodes)
     ? solutionGraph.nodes
-        .filter((n: { actionCode?: string | null }) => Boolean(n.actionCode))
-        .map((n: { actionCode: string; label: string; cost: number }) => ({
+        .filter((n: { actionCode?: string | null; selected?: boolean }) => Boolean(n.actionCode) && n.selected !== false)
+        .map((n: { actionCode: string; label: string; cost: number; benefit?: number }) => ({
           code: n.actionCode,
           name: n.label,
+          category: 'Intervention Action',
+          description: n.label,
           baseCost: n.cost,
-          baseBenefit: 0,
+          baseBenefit: n.benefit ?? 5,
+          netGain: Number(((n.benefit ?? 5) - n.cost).toFixed(2)),
         }))
-    : selectedActions.map((code) => ({ code, name: `Action ${code}`, baseCost: 0, baseBenefit: 0 }));
+    : selectedActions.map((code) => ({
+        code,
+        name: `Action ${code}`,
+        category: 'Intervention Action',
+        description: `Action ${code}`,
+        baseCost: 1,
+        baseBenefit: 5,
+        netGain: 4,
+      }));
 
   res.json({
     latest: {
       ...latest,
-      algorithm: 'AO_STAR',
+      algorithm: 'AO*',
+      outdated: latest.outdated,
       chosenStrategy: `Strictness Level ${latest.strictnessLevel} Plan`,
+      detectedProblems: [],
+      problemSeveritySummary: 'Run AO* Search to compute problem diagnostics.',
       selectedActions,
       actionDetails,
+      stepByStepActionPlan: [],
+      timeSavingRecommendations: [],
+      strategyBreakdown: [],
+      executionPriorityOrder: [],
       solutionGraph,
       alternatives: [],
+      expectedBenefit: latest.netUtility + latest.totalCost,
+      nodesEvaluated: Array.isArray(solutionGraph?.nodes) ? solutionGraph.nodes.length : selectedActions.length,
       iterations: 1,
+      executionTimeMs: 0,
       solved: true,
     },
   });
@@ -426,7 +571,7 @@ aiAndAdminRouter.post('/focus-sessions', requireAuth, async (req, res) => {
     interventionId: z.string().optional().nullable(),
     deviceId: z.string().optional().nullable(),
     title: z.string().min(1).max(160),
-    plannedDurationMin: z.number().int().min(5).max(480).default(25),
+    plannedDurationMin: z.number().int().min(1).max(480).default(25),
     sourceDevice: z.string().max(80).optional(),
   });
   const parsed = schema.safeParse(req.body);

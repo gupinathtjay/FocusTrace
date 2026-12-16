@@ -104,6 +104,7 @@ export async function verifyBearerToken(token: string): Promise<{
   email: string;
   name?: string;
   picture?: string;
+  emailVerified: boolean;
   isPreview: boolean;
 } | null> {
   if (!token) return null;
@@ -112,7 +113,7 @@ export async function verifyBearerToken(token: string): Promise<{
   if (token.startsWith('ft_prev_')) {
     const verified = verifyPreviewToken(token);
     if (!verified) return null;
-    return { ...verified, isPreview: true };
+    return { ...verified, emailVerified: true, isPreview: true };
   }
 
   // 2. Verify genuine Firebase ID Token (verifyIdToken requires no IAM on Starter Tier!)
@@ -125,6 +126,7 @@ export async function verifyBearerToken(token: string): Promise<{
       email: decoded.email.toLowerCase(),
       name: decoded.name || decoded.email.split('@')[0],
       picture: decoded.picture,
+      emailVerified: Boolean(decoded.email_verified),
       isPreview: false,
     };
   } catch {
@@ -219,6 +221,12 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   const identity = await verifyBearerToken(token);
   if (!identity) {
     return res.status(401).json({ error: 'Invalid or expired authentication token.' });
+  }
+  if (!identity.emailVerified) {
+    return res.status(403).json({
+      error: 'Please verify your email address before accessing your FocusTrace workspace.',
+      code: 'EMAIL_NOT_VERIFIED',
+    });
   }
 
   const user = await upsertUserFromVerifiedIdentity(identity);

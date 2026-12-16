@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ft_bg">#080B12</color>
+    <color name="ft_surface">#111827</color>
+    <color name="ft_primary">#3B82F6</color>
+    <color name="ft_emerald">#10B981</color>
+    <color name="ft_amber">#F59E0B</color>
+    <color name="ft_text">#F9FAFB</color>
+    <color name="ft_muted">#9CA3AF</color>
+</resources>

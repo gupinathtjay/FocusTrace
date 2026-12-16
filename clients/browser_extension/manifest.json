@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
   "name": "FocusTrace Browser Guard",
-  "version": "1.0.0",
-  "description": "Monitors website duration and triggers FocusTrace AI productivity interventions on distracting domains.",
-  "permissions": ["tabs", "storage", "alarms", "notifications"],
+  "version": "2.0.0",
+  "description": "Domain-only website duration tracker, category sync, daily usage limits, and FocusTrace AI productivity interventions.",
+  "permissions": ["tabs", "storage", "alarms", "notifications", "idle"],
   "host_permissions": ["http://localhost:3000/*", "https://*/*"],
   "background": {
     "service_worker": "background.js"
@@ -11,5 +11,11 @@
   "action": {
     "default_popup": "popup.html",
     "default_title": "FocusTrace Browser Guard"
-  }
+  },
+  "web_accessible_resources": [
+    {
+      "resources": ["blocked.html", "blocked.js"],
+      "matches": ["<all_urls>"]
+    }
+  ]
 }

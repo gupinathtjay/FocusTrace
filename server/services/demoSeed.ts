@@ -172,25 +172,51 @@ export async function seedSampleDataForUser(userId: string) {
   }
 
   const defaultWebsites = [
-    { domain: 'github.com', categorySlug: 'productive', isDistracting: false, durationSec: 2700, visitCount: 8 },
-    { domain: 'docs.python.org', categorySlug: 'productive', isDistracting: false, durationSec: 1800, visitCount: 5 },
-    { domain: 'youtube.com', categorySlug: 'entertainment', isDistracting: true, durationSec: 1560, visitCount: 3 },
-    { domain: 'facebook.com', categorySlug: 'entertainment', isDistracting: true, durationSec: 900, visitCount: 2 },
+    { domain: 'github.com', siteName: 'GitHub', categorySlug: 'productive', isDistracting: false, durationSec: 2700, visitCount: 8, trackingSource: 'CHROME_EXTENSION' },
+    { domain: 'docs.python.org', siteName: 'Python Docs', categorySlug: 'productive', isDistracting: false, durationSec: 1800, visitCount: 5, trackingSource: 'CHROME_EXTENSION' },
+    { domain: 'notion.so', siteName: 'Notion', categorySlug: 'productivity', isDistracting: false, durationSec: 1320, visitCount: 4, trackingSource: 'CHROME_EXTENSION' },
+    { domain: 'youtube.com', siteName: 'YouTube', categorySlug: 'entertainment', isDistracting: true, durationSec: 1560, visitCount: 3, trackingSource: 'ANDROID_FOCUS_BROWSER' },
+    { domain: 'facebook.com', siteName: 'Facebook', categorySlug: 'social_media', isDistracting: true, durationSec: 900, visitCount: 2, trackingSource: 'CHROME_EXTENSION' },
   ];
 
   for (const site of defaultWebsites) {
-    if (!webCatBySlug[site.categorySlug]) continue;
+    const catId = webCatBySlug[site.categorySlug] ?? webCatBySlug.other;
+    if (!catId) continue;
     await prisma.websiteVisit.create({
       data: {
         userId,
         deviceId: device.id,
         domain: site.domain,
-        categoryId: webCatBySlug[site.categorySlug],
+        siteName: site.siteName,
+        categoryId: catId,
         categorySlug: site.categorySlug,
         durationSec: site.durationSec,
         visitCount: site.visitCount,
         isDistracting: site.isDistracting,
+        trackingSource: site.trackingSource,
+        confidence: 'MEASURED',
         dateKey: today,
+      },
+    });
+  }
+
+  const starterLimits = [
+    { domain: 'youtube.com', dailyLimitMin: 45, timedAccessMin: 15, strictBlock: false },
+    { domain: 'facebook.com', dailyLimitMin: 20, timedAccessMin: 10, strictBlock: true },
+    { domain: 'instagram.com', dailyLimitMin: 15, timedAccessMin: 10, strictBlock: true },
+  ];
+
+  for (const lim of starterLimits) {
+    await prisma.websiteLimit.upsert({
+      where: { userId_domain: { userId, domain: lim.domain } },
+      update: {},
+      create: {
+        userId,
+        domain: lim.domain,
+        dailyLimitMin: lim.dailyLimitMin,
+        timedAccessMin: lim.timedAccessMin,
+        strictBlock: lim.strictBlock,
+        enabled: true,
       },
     });
   }

@@ -5,12 +5,14 @@ export interface TaskLike {
   title: string;
   category: string;
   taskNature: string; // MANDATORY | OPTIONAL | HABIT | CAREER_GOAL
-  priority: string; // HIGH | MEDIUM | LOW
+  priority: string; // CRITICAL | HIGH | MEDIUM | LOW
   status: string; // PENDING | IN_PROGRESS | COMPLETED
   estimatedMinutes: number;
   completedMinutes?: number;
   deadline?: string | Date | null;
   scheduledDate: string;
+  preferredStartTime?: string | null;
+  preferredEndTime?: string | null;
   prerequisiteTaskId?: string | null;
 }
 
