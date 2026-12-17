@@ -477,47 +477,84 @@ test('FocusTrace End-to-End Integration & Acceptance Suite', async (t) => {
     });
   });
 
-  await t.test('Test K: AO* persists all 13 structured outputs and marks outdated on task updates', async () => {
-    const planRes = await jsonFetch<{
-      result: {
+  await t.test('Test K: AO* persists structured outputs, auto-syncs with Task Manager, and recalculates across strictness levels', async () => {
+    const tempTask = await jsonFetch<{ task: { id: string } }>('/api/tasks', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({
+        title: 'Live AO* Integration Task',
+        priority: 'CRITICAL',
+        taskNature: 'MANDATORY',
+        estimatedMinutes: 45,
+      }),
+    });
+    assert.equal(tempTask.status, 201);
+    const taskId = tempTask.data.task.id;
+
+    // Task creation automatically updates AO* without stale outdated state
+    const latestAfterCreate = await jsonFetch<{
+      latest: {
+        outdated: boolean;
         strategyBreakdown: unknown[];
-        detectedProblems: unknown[];
-        solutionGraph: { nodes: unknown[]; edges: unknown[] };
-        stepByStepActionPlan: unknown[];
+        solutionGraph: { nodes: Array<{ id: string; taskId?: string | null; heuristic?: number }> };
+      };
+    }>('/api/aostar/latest', {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    assert.equal(latestAfterCreate.status, 200);
+    assert.equal(latestAfterCreate.data.latest.outdated, false);
+    assert.equal(latestAfterCreate.data.latest.strategyBreakdown.length, 10);
+    assert.ok(
+      latestAfterCreate.data.latest.solutionGraph.nodes.some((n) => n.taskId === taskId),
+      'Newly created Task Manager task must appear inside AO* solution graph automatically'
+    );
+
+    // Executing with Strictness 1 vs 4 recalculates distinct strategies & constraint pruning
+    const planL1 = await jsonFetch<{
+      result: { strictnessLevel: number; chosenStrategy: string; totalCost: number };
+    }>('/api/aostar/plan', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({ strictnessLevel: 1, overrideHour24: 15 }),
+    });
+    assert.equal(planL1.status, 200);
+    assert.equal(planL1.data.result.strictnessLevel, 1);
+
+    const planL4 = await jsonFetch<{
+      result: {
+        strictnessLevel: number;
+        chosenStrategy: string;
+        solutionGraph: { nodes: Array<{ id: string; pruned?: boolean; impossible?: boolean }> };
       };
     }>('/api/aostar/plan', {
       method: 'POST',
       headers: { Authorization: `Bearer ${tokenA}` },
-      body: JSON.stringify({ strictnessLevel: 2, overrideHour24: 15 }),
+      body: JSON.stringify({ strictnessLevel: 4, overrideHour24: 15 }),
     });
-    assert.equal(planRes.status, 200);
-    assert.equal(planRes.data.result.strategyBreakdown.length, 10);
-    assert.ok(planRes.data.result.solutionGraph.nodes.length >= 6);
-    assert.ok(planRes.data.result.stepByStepActionPlan.length >= 1);
+    assert.equal(planL4.status, 200);
+    assert.equal(planL4.data.result.strictnessLevel, 4);
+    assert.equal(planL4.data.result.chosenStrategy, 'Deep Focus Strategy');
+    const gentleNode = planL4.data.result.solutionGraph.nodes.find((n) => n.id === 'STRAT_GENTLE');
+    assert.ok(gentleNode?.impossible && gentleNode?.pruned);
 
-    const latestBefore = await jsonFetch<{
-      latest: { outdated: boolean; strategyBreakdown: unknown[]; chosenStrategy: string };
+    // Complete task -> excluded from pending AO* leaves cleanly
+    await jsonFetch(`/api/tasks/${taskId}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({ status: 'COMPLETED' }),
+    });
+
+    const latestAfterDone = await jsonFetch<{
+      latest: { solutionGraph: { nodes: Array<{ taskId?: string | null }> } };
     }>('/api/aostar/latest', {
       headers: { Authorization: `Bearer ${tokenA}` },
     });
-    assert.equal(latestBefore.status, 200);
-    assert.equal(latestBefore.data.latest.outdated, false);
-    assert.equal(latestBefore.data.latest.strategyBreakdown.length, 10);
+    assert.equal(
+      latestAfterDone.data.latest.solutionGraph.nodes.some((n) => n.taskId === taskId),
+      false
+    );
 
-    // Mutate tasks -> persisted AO* strategy is marked outdated
-    const tempTask = await jsonFetch<{ task: { id: string } }>('/api/tasks', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${tokenA}` },
-      body: JSON.stringify({ title: 'Invalidate AO* Trigger', priority: 'CRITICAL', estimatedMinutes: 25 }),
-    });
-    assert.equal(tempTask.status, 201);
-
-    const latestAfter = await jsonFetch<{ latest: { outdated: boolean } }>('/api/aostar/latest', {
-      headers: { Authorization: `Bearer ${tokenA}` },
-    });
-    assert.equal(latestAfter.data.latest.outdated, true);
-
-    await jsonFetch(`/api/tasks/${tempTask.data.task.id}`, {
+    await jsonFetch(`/api/tasks/${taskId}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${tokenA}` },
     });

@@ -5,6 +5,7 @@ import { issuePreviewToken, requireAuth, upsertUserFromVerifiedIdentity, verifyB
 import { emitUserSyncEvent } from '../sync';
 import { recomputeDisciplineScoreForDate } from '../services/discipline';
 import { recomputeAStarScheduleForUser } from '../services/astarScheduler';
+import { recomputeAOStarPlanForUser } from '../services/aostarPlanner';
 import { clearDemoActivityForUser, seedSampleDataForUser } from '../services/demoSeed';
 import {
   handleActivityDeletionAnalytics,
@@ -432,6 +433,7 @@ coreRouter.post('/tasks', requireAuth, async (req, res) => {
     dateKey: task.scheduledDate,
     emitSync: true,
   }).catch(() => {});
+  await recomputeAOStarPlanForUser(req.user!.id, { emitSync: true }).catch(() => {});
   await emitUserSyncEvent({
     userId: req.user!.id,
     eventType: 'task:created',
@@ -517,6 +519,7 @@ coreRouter.patch('/tasks/:id', requireAuth, async (req, res) => {
     dateKey: task.scheduledDate,
     emitSync: true,
   }).catch(() => {});
+  await recomputeAOStarPlanForUser(req.user!.id, { emitSync: true }).catch(() => {});
   await emitUserSyncEvent({
     userId: req.user!.id,
     eventType: becomingCompleted ? 'task:completed' : 'task:updated',
@@ -544,6 +547,7 @@ coreRouter.delete('/tasks/:id', requireAuth, async (req, res) => {
     dateKey: owned.scheduledDate,
     emitSync: true,
   }).catch(() => {});
+  await recomputeAOStarPlanForUser(req.user!.id, { emitSync: true }).catch(() => {});
   await emitUserSyncEvent({
     userId: req.user!.id,
     eventType: 'task:deleted',

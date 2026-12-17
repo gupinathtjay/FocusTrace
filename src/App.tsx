@@ -336,9 +336,15 @@ export default function App() {
           if (eventName === 'intervention:triggered' && payload && typeof payload === 'object') {
             setActiveIntervention(payload as InterventionPayload);
           }
-          if (eventName === 'schedule:updated' && payload && typeof payload === 'object' && 'astar' in payload) {
-            const nextAstar = (payload as { astar?: AStarResultPayload }).astar;
-            if (nextAstar) setLatestAstar(nextAstar);
+          if (eventName === 'schedule:updated' && payload && typeof payload === 'object') {
+            if ('astar' in payload) {
+              const nextAstar = (payload as { astar?: AStarResultPayload }).astar;
+              if (nextAstar) setLatestAstar(nextAstar);
+            }
+            if ('aostar' in payload) {
+              const nextAostar = (payload as { aostar?: AOStarResultPayload }).aostar;
+              if (nextAostar) setLatestAostar(nextAostar);
+            }
           }
           if (eventName === 'analytics:updated') {
             setAnalyticsRefreshSignal((n) => n + 1);
@@ -1697,7 +1703,12 @@ export default function App() {
               )}
 
               {activeTab === 'aostar' && (
-                <AOStarPlannerPage result={latestAostar} onRunAOStar={handleRunAOStar} />
+                <AOStarPlannerPage
+                  result={latestAostar}
+                  tasks={tasks}
+                  defaultStrictness={user.interventionSettings?.strictnessLevel ?? 2}
+                  onRunAOStar={handleRunAOStar}
+                />
               )}
 
               {activeTab === 'assistant' && (

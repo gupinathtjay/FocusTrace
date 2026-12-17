@@ -7,6 +7,7 @@ import {
   type TimeframeCategory,
 } from '../../src/utils/calculations';
 import { runAOStarPlanner, runAStarPlanner } from './pythonBridge';
+import { buildAOStarTaskPayload } from './aostarPlanner';
 import { selectContextualQuote } from './quotations';
 import { emitUserSyncEvent } from '../sync';
 import { buildAlgorithmFeedback, recomputeAnalyticsForUser } from './effectivenessAnalytics';
@@ -348,11 +349,13 @@ export async function processAppOpenAttempt(input: InterventionAttemptInput) {
   const acceptanceRate = pastResults.length > 0 ? acceptedCount / pastResults.length : 0.6;
 
   const criticalPending = tasks.filter((t) => t.status !== 'COMPLETED' && t.priority === 'CRITICAL').length;
-  const dailyProductiveMin = Math.round(
+  const activityProductiveMin = Math.round(
     todayActivities
       .filter((a) => a.categorySlug === 'productive' || a.sourceType === 'FOCUS_SESSION')
       .reduce((s, a) => s + a.durationSec, 0) / 60
   );
+  const taskLoggedMin = tasks.reduce((s, t) => s + Math.max(0, t.completedMinutes), 0);
+  const dailyProductiveMin = Math.max(activityProductiveMin, taskLoggedMin);
   const aostarInput = {
     strictnessLevel,
     pendingTaskCount: metrics.pendingTasks,
@@ -365,6 +368,7 @@ export async function processAppOpenAttempt(input: InterventionAttemptInput) {
     availableTimeMin: availableMinutes,
     historicalAcceptanceRate: acceptanceRate,
     isLateNight: timeframe === 'late_night',
+    tasks: buildAOStarTaskPayload(tasks, timezone, localParts.dateKey),
     astarSummary: {
       feasible: astarResult.feasible,
       recommendedTaskTitle: astarResult.recommendedTaskTitle,
@@ -380,6 +384,7 @@ export async function processAppOpenAttempt(input: InterventionAttemptInput) {
     },
     dailyGoalTargetMin: (userProfile?.dailyStudyGoalM ?? 120) + (userProfile?.dailyWorkGoalM ?? 180),
     dailyProductiveMin,
+    hasActivityTelemetry: todayActivities.length > 0 || taskLoggedMin > 0,
     historicalFeedback: feedbackBundle.aostarFeedback,
   };
 

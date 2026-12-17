@@ -214,9 +214,47 @@ export interface AStarResultPayload {
   explanation: string;
 }
 
+export interface AOStarGraphNode {
+  id: string;
+  label: string;
+  type: 'ROOT' | 'AND' | 'OR' | 'LEAF' | string;
+  tier?: number;
+  cost: number;
+  heuristic?: number;
+  benefit?: number;
+  selected?: boolean;
+  expanded?: boolean;
+  solved?: boolean;
+  pruned?: boolean;
+  pruneReason?: string | null;
+  impossible?: boolean;
+  parentId?: string | null;
+  parentIds?: string[];
+  childrenCount?: number;
+  selectionStatus?: string;
+  explanation?: string;
+  actionCode: string | null;
+  taskId?: string | null;
+  taskMeta?: {
+    taskId: string;
+    title: string;
+    priority: string;
+    taskNature: string;
+    estimatedMinutes: number;
+    completedMinutes: number;
+    remainingMinutes: number;
+    deadline: string;
+    isOverdue: boolean;
+    prerequisiteTaskId?: string | null;
+  } | null;
+  statusNote?: string;
+}
+
 export interface AOStarResultPayload {
   algorithm: string;
   outdated?: boolean;
+  strictnessLevel?: number;
+  strictnessLabel?: string;
   rootNode: string;
   detectedProblems: Array<{
     code: string;
@@ -270,22 +308,14 @@ export interface AOStarResultPayload {
     urgencyScore: number;
   }>;
   solutionGraph: {
-    nodes: Array<{
-      id: string;
-      label: string;
-      type: 'ROOT' | 'AND' | 'OR' | 'LEAF' | string;
-      cost: number;
-      benefit?: number;
-      selected?: boolean;
-      actionCode: string | null;
-      statusNote?: string;
-    }>;
+    nodes: AOStarGraphNode[];
     edges: Array<{
       from: string;
       to: string;
       connector: 'AND' | 'OR' | string;
       arcCost: number;
       selected?: boolean;
+      pruned?: boolean;
     }>;
   };
   alternatives: Array<{
@@ -295,15 +325,27 @@ export interface AOStarResultPayload {
     totalCost: number;
     netUtility?: number;
     selected: boolean;
+    feasible?: boolean;
     reason?: string;
   }>;
   totalCost: number;
-  expectedBenefit?: number;
+  expectedBenefit?: number | null;
+  insufficientBenefitData?: boolean;
   netUtility: number;
   nodesEvaluated?: number;
+  totalNodes?: number;
   iterations: number;
   executionTimeMs?: number;
   solved: boolean;
+  totalLoggedMin?: number;
+  totalRemainingMin?: number;
+  taskSummary?: {
+    pendingCount: number;
+    completedCount: number;
+    overdueCount: number;
+    criticalCount: number;
+    cycleCount: number;
+  };
   explanation: string;
 }
 

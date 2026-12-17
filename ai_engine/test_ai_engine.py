@@ -311,6 +311,125 @@ class TestFocusTraceAIEngine(unittest.TestCase):
         self.assertGreaterEqual(len(res["alternatives"]), 3)
         self.assertGreaterEqual(res["executionTimeMs"], 0.0)
 
+    def test_aostar_task_manager_integration_and_completed_exclusion(self):
+        res = run_aostar({
+            "strictnessLevel": 3,
+            "availableTimeMin": 120,
+            "dailyGoalTargetMin": 240,
+            "dailyProductiveMin": 65,
+            "hasActivityTelemetry": True,
+            "tasks": [
+                {
+                    "id": "done-1",
+                    "title": "Completed Warmup",
+                    "priority": "HIGH",
+                    "taskNature": "MANDATORY",
+                    "status": "COMPLETED",
+                    "estimatedMinutes": 30,
+                    "completedMinutes": 30,
+                    "remainingMinutes": 0,
+                },
+                {
+                    "id": "crit-1",
+                    "title": "Finish Compiler Lab",
+                    "priority": "CRITICAL",
+                    "taskNature": "MANDATORY",
+                    "status": "PENDING",
+                    "estimatedMinutes": 90,
+                    "completedMinutes": 20,
+                    "remainingMinutes": 70,
+                    "minutesUntilDeadline": -15,
+                    "isOverdue": True,
+                },
+                {
+                    "id": "opt-1",
+                    "title": "Optional Refactor",
+                    "priority": "LOW",
+                    "taskNature": "OPTIONAL",
+                    "status": "PENDING",
+                    "estimatedMinutes": 40,
+                    "completedMinutes": 0,
+                    "remainingMinutes": 40,
+                },
+            ],
+        })
+        nodes_by_id = {n["id"]: n for n in res["solutionGraph"]["nodes"]}
+        # Completed task must never appear as pending task leaf
+        self.assertFalse(any(n.get("taskId") == "done-1" for n in res["solutionGraph"]["nodes"]))
+        # Critical pending task must appear with full 12-field inspector attributes
+        crit_node = next(n for n in res["solutionGraph"]["nodes"] if n.get("taskId") == "crit-1")
+        for field in (
+            "id", "label", "type", "cost", "heuristic", "childrenCount",
+            "parentIds", "expanded", "selected", "pruned", "selectionStatus", "explanation"
+        ):
+            self.assertIn(field, crit_node)
+        self.assertEqual(crit_node["taskMeta"]["remainingMinutes"], 70)
+        # Bottleneck mentions real overdue task and never falsely claims 0m logged
+        dl_prob = next(p for p in res["detectedProblems"] if p["code"] == "DEADLINE_PRESSURE")
+        self.assertIn("Finish Compiler Lab", dl_prob["metricSummary"])
+        self.assertEqual(res["totalLoggedMin"], 65)
+        self.assertIn("OR_TASK_QUEUE", nodes_by_id)
+
+    def test_aostar_strictness_1_to_4_changes_strategy_and_pruning(self):
+        base_tasks = [
+            {
+                "id": "t-high",
+                "title": "Database Exam Prep",
+                "priority": "CRITICAL",
+                "taskNature": "MANDATORY",
+                "status": "PENDING",
+                "estimatedMinutes": 60,
+                "completedMinutes": 0,
+                "remainingMinutes": 60,
+                "minutesUntilDeadline": 90,
+                "isOverdue": False,
+            },
+            {
+                "id": "t-med",
+                "title": "Algorithm Notes",
+                "priority": "MEDIUM",
+                "taskNature": "MANDATORY",
+                "status": "PENDING",
+                "estimatedMinutes": 30,
+                "completedMinutes": 0,
+                "remainingMinutes": 30,
+            },
+        ]
+        res_l1 = run_aostar({"strictnessLevel": 1, "tasks": base_tasks, "availableTimeMin": 240, "isLateNight": False})
+        res_l2 = run_aostar({"strictnessLevel": 2, "tasks": base_tasks, "availableTimeMin": 240, "isLateNight": False})
+        res_l3 = run_aostar({"strictnessLevel": 3, "tasks": base_tasks, "availableTimeMin": 240, "isLateNight": False})
+        res_l4 = run_aostar({"strictnessLevel": 4, "tasks": base_tasks, "availableTimeMin": 240, "isLateNight": False})
+
+        self.assertNotEqual(res_l1["chosenStrategy"], res_l4["chosenStrategy"])
+        self.assertEqual(res_l4["chosenStrategy"], "Deep Focus Strategy")
+        self.assertEqual(res_l2["strictnessLevel"], 2)
+        self.assertIn(res_l3["chosenStrategy"], ["Strict Strategy", "Deep Focus Strategy"])
+
+        gentle_l4 = next(n for n in res_l4["solutionGraph"]["nodes"] if n["id"] == "STRAT_GENTLE")
+        self.assertTrue(gentle_l4["impossible"])
+        self.assertTrue(gentle_l4["pruned"])
+
+    def test_aostar_cycle_detection_and_empty_completed_edge_cases(self):
+        cyc = run_aostar({
+            "strictnessLevel": 2,
+            "tasks": [
+                {"id": "c1", "title": "Cycle A", "priority": "HIGH", "taskNature": "MANDATORY", "status": "PENDING", "estimatedMinutes": 30, "prerequisiteTaskId": "c2"},
+                {"id": "c2", "title": "Cycle B", "priority": "HIGH", "taskNature": "MANDATORY", "status": "PENDING", "estimatedMinutes": 30, "prerequisiteTaskId": "c1"},
+                {"id": "ok1", "title": "Independent Task", "priority": "MEDIUM", "taskNature": "MANDATORY", "status": "PENDING", "estimatedMinutes": 25},
+            ],
+        })
+        self.assertTrue(any(p["code"] == "DEPENDENCY_CYCLE" for p in cyc["detectedProblems"]))
+        c1_node = next(n for n in cyc["solutionGraph"]["nodes"] if n.get("taskId") == "c1")
+        self.assertTrue(c1_node["impossible"])
+        self.assertTrue(c1_node["pruned"])
+        # Non-cyclic task keeps plan solvable
+        self.assertTrue(cyc["solved"])
+
+        empty_res = run_aostar({"strictnessLevel": 2, "tasks": []})
+        self.assertTrue(empty_res["insufficientBenefitData"])
+        self.assertIsNone(empty_res["expectedBenefit"])
+        self.assertEqual(empty_res["taskSummary"]["pendingCount"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
